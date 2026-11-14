@@ -1,11 +1,12 @@
 'use client';
 
-import { siteConfig } from '@/config/site';
 import { WhatsAppIcon } from '@/components/shared/BrandIcons';
+import { useSiteSettings } from '@/hooks';
 import { phoneWhatsAppNumber } from '@/lib/utils';
 
 export default function WhatsAppFloat() {
-  const whatsappUrl = `https://wa.me/${phoneWhatsAppNumber(siteConfig.contact.phone)}?text=${encodeURIComponent(
+  const settings = useSiteSettings();
+  const whatsappUrl = `https://wa.me/${phoneWhatsAppNumber(settings.phone)}?text=${encodeURIComponent(
     'Hello Jay Media Management, I have an inquiry regarding your upcoming events and sponsorships.'
   )}`;
 

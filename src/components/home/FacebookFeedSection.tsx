@@ -4,9 +4,11 @@ import FacebookFeedEmbed from '@/components/shared/FacebookFeedEmbed';
 import InstagramFeedEmbed from '@/components/shared/InstagramFeedEmbed';
 import Reveal from '@/components/motion/Reveal';
 import { FacebookIcon, InstagramIcon } from '@/components/shared/BrandIcons';
-import { siteConfig } from '@/config/site';
+import { getSettingsRepo } from '@/lib/backend/repository';
 
-export default function FacebookFeedSection() {
+export default async function FacebookFeedSection() {
+  const settings = await getSettingsRepo();
+
   return (
     <section
       id="social-feeds"
@@ -21,23 +23,17 @@ export default function FacebookFeedSection() {
 
         <div className="grid items-start gap-6 lg:grid-cols-2">
           <Reveal>
-            <FacebookFeedEmbed
-              pageUrl={siteConfig.social.facebook}
-              height={500}
-            />
+            <FacebookFeedEmbed pageUrl={settings.facebook} height={500} />
           </Reveal>
 
           <Reveal delay={0.08}>
-            <InstagramFeedEmbed
-              profileUrl={siteConfig.social.instagram}
-              height={500}
-            />
+            <InstagramFeedEmbed profileUrl={settings.instagram} height={500} />
           </Reveal>
         </div>
 
         <Reveal delay={0.14} className="mt-6 flex flex-wrap items-center gap-3">
           <a
-            href={siteConfig.social.facebook}
+            href={settings.facebook}
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-outline hover:border-[#1877F2]/40 hover:bg-[#1877F2]/5"
@@ -48,7 +44,7 @@ export default function FacebookFeedSection() {
           </a>
 
           <a
-            href={siteConfig.social.instagram}
+            href={settings.instagram}
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-outline hover:border-[#E4405F]/40 hover:bg-[#E4405F]/5"

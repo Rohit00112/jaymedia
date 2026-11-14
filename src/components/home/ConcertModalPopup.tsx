@@ -6,6 +6,8 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { X, Calendar, MapPin, ArrowUpRight, Ticket, PhoneCall } from 'lucide-react';
 import ConcertCountdown from '@/components/shared/ConcertCountdown';
+import { useSiteSettings } from '@/hooks';
+import { formatConcertDateLabel, phoneTelHref } from '@/lib/utils';
 
 const emptySubscribe = () => () => {};
 
@@ -15,6 +17,7 @@ const emptySubscribe = () => () => {};
 let hasShownInSession = false;
 
 export default function ConcertModalPopup() {
+  const settings = useSiteSettings();
   const isClient = useSyncExternalStore(
     emptySubscribe,
     () => true,
@@ -110,32 +113,32 @@ export default function ConcertModalPopup() {
               Atif Aslam Live in Nepal
             </h2>
             <p className="mt-1 text-[11px] font-semibold uppercase tracking-wider text-forest sm:text-xs">
-              Eastern Echoes &bull; Live in Concert
+              {settings.concertName} &bull; Live in Concert
             </p>
 
             <p className="mt-2.5 text-xs leading-relaxed text-muted sm:text-sm">
               Global vocal maestro Atif Aslam performs his legendary romantic,
               Sufi, and Bollywood anthems live with his international touring
-              band at Itahari Stadium.
+              band at {settings.concertVenue.split(',')[0]}.
             </p>
 
             <div className="mt-4 space-y-2 rounded-xl border border-line bg-paper-deep p-3.5 text-xs text-ink-soft">
               <div className="flex items-center gap-2">
                 <Calendar className="h-4 w-4 shrink-0 text-forest" />
                 <span className="font-semibold text-ink">
-                  Saturday, Dec 19, 2026 (Poush 4) • 6:00 PM Onwards
+                  {formatConcertDateLabel(settings.concertDateIso)}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <MapPin className="h-4 w-4 shrink-0 text-forest" />
-                <span>Itahari Stadium (Itahari Rangasala), Koshi Province</span>
+                <span>{settings.concertVenue}</span>
               </div>
             </div>
 
             {/* Live Countdown */}
             <div className="mt-4">
               <ConcertCountdown
-                targetDate="2026-12-19T18:00:00+05:45"
+                targetDate={settings.concertDateIso}
                 label="Countdown to Showtime"
                 compact
               />
@@ -145,7 +148,7 @@ export default function ConcertModalPopup() {
           <div className="mt-6 border-t border-line pt-4">
             <div className="flex flex-col gap-2.5 sm:flex-row">
               <a
-                href="https://events.khalti.com/events/ET26BJD3F93W"
+                href={settings.concertTicketUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-primary flex-1 justify-center py-2.5 text-xs font-semibold shadow-sm"
@@ -169,7 +172,7 @@ export default function ConcertModalPopup() {
                 Official Ticketing: <strong className="text-ink">Khalti</strong>
               </span>
               <a
-                href="tel:+9779851143338"
+                href={phoneTelHref(settings.phone)}
                 onClick={handleClose}
                 className="inline-flex items-center gap-1.5 rounded-md border border-forest/25 bg-forest-soft px-2.5 py-1 text-[11px] font-semibold text-forest transition-colors hover:bg-forest hover:text-white"
               >

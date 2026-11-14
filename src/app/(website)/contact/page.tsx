@@ -5,6 +5,7 @@ import ContactForm from '@/components/forms/ContactForm';
 import Reveal from '@/components/motion/Reveal';
 import { generatePageMetadata, generateBreadcrumbSchema } from '@/lib/seo';
 import { siteConfig } from '@/config/site';
+import { getSettingsRepo } from '@/lib/backend/repository';
 import { formatPhoneIntl, phoneTelHref } from '@/lib/utils';
 
 export const metadata: Metadata = generatePageMetadata({
@@ -13,9 +14,15 @@ export const metadata: Metadata = generatePageMetadata({
     'Get in touch with Jay Media Management Pvt. Ltd. near Traffic Chowk, Main Road, Biratnagar, Nepal. Inquire for event management, media production, and pageant sponsorships.',
 });
 
-export default function ContactPage() {
-  const fullAddress = `${siteConfig.location.address}, ${siteConfig.location.city}, ${siteConfig.location.province}, ${siteConfig.location.country}`;
-  const mapsHref = `https://maps.google.com/?q=${encodeURIComponent(fullAddress)}`;
+export default async function ContactPage() {
+  const settings = await getSettingsRepo();
+  const fullAddress = `${settings.address}, ${settings.city}, ${settings.province}, ${settings.country}`;
+  const mapsHref = `https://maps.google.com/?q=${encodeURIComponent(
+    `${settings.companyName} ${settings.address} ${settings.city}`
+  )}`;
+  const phoneDisplay = settings.secondaryPhone
+    ? `${formatPhoneIntl(settings.phone)} / ${formatPhoneIntl(settings.secondaryPhone)}`
+    : formatPhoneIntl(settings.phone);
 
   const breadcrumbSchema = generateBreadcrumbSchema([
     { name: 'Home', url: '/' },
@@ -31,12 +38,12 @@ export default function ContactPage() {
       <PageHero
         eyebrow="Contact Us"
         title="Get in touch with our team."
-        description="Whether you are planning a live event, inquiring about concert sponsorships, or exploring a brand partnership, our Biratnagar office is here to help."
+        description={`Whether you are planning a live event, inquiring about concert sponsorships, or exploring a brand partnership, our ${settings.city} office is here to help.`}
         meta={[
-          { label: 'Office', value: 'Central Mall, Biratnagar' },
+          { label: 'Office', value: `${settings.address}, ${settings.city}` },
           { label: 'Response Time', value: 'Within 1 business day' },
-          { label: 'Hours', value: 'Sun–Fri, 10 AM – 6 PM' },
-          { label: 'Phone', value: '+977 9851143338 / +977 9802708000' },
+          { label: 'Hours', value: settings.officeHours },
+          { label: 'Phone', value: phoneDisplay },
         ]}
       />
 
@@ -65,7 +72,7 @@ export default function ContactPage() {
                 Headquarters
               </span>
               <h2 className="mt-1.5 text-xl font-semibold text-ink">
-                Central Mall, 1st Floor, Biratnagar
+                {settings.address}, {settings.city}
               </h2>
 
               <dl className="mt-5 divide-y divide-line text-sm">
@@ -80,10 +87,7 @@ export default function ContactPage() {
                         rel="noopener noreferrer"
                         className="transition-colors hover:text-forest"
                       >
-                        {siteConfig.location.address},{' '}
-                        {siteConfig.location.city},{' '}
-                        {siteConfig.location.province},{' '}
-                        {siteConfig.location.country}
+                        {fullAddress}
                       </a>
                     </dd>
                   </div>
@@ -95,18 +99,22 @@ export default function ContactPage() {
                     <dt className="text-xs font-medium text-muted">Phone</dt>
                     <dd className="mt-0.5 flex flex-wrap gap-x-2 font-medium text-ink">
                       <a
-                        href={phoneTelHref(siteConfig.contact.phone)}
+                        href={phoneTelHref(settings.phone)}
                         className="transition-colors hover:text-forest"
                       >
-                        {formatPhoneIntl(siteConfig.contact.phone)}
+                        {formatPhoneIntl(settings.phone)}
                       </a>
-                      <span className="text-muted">/</span>
-                      <a
-                        href={phoneTelHref(siteConfig.contact.secondaryPhone)}
-                        className="transition-colors hover:text-forest"
-                      >
-                        {formatPhoneIntl(siteConfig.contact.secondaryPhone)}
-                      </a>
+                      {settings.secondaryPhone && (
+                        <>
+                          <span className="text-muted">/</span>
+                          <a
+                            href={phoneTelHref(settings.secondaryPhone)}
+                            className="transition-colors hover:text-forest"
+                          >
+                            {formatPhoneIntl(settings.secondaryPhone)}
+                          </a>
+                        </>
+                      )}
                     </dd>
                   </div>
                 </div>
@@ -117,10 +125,10 @@ export default function ContactPage() {
                     <dt className="text-xs font-medium text-muted">Email</dt>
                     <dd className="mt-0.5 text-ink">
                       <a
-                        href={`mailto:${siteConfig.contact.email}`}
+                        href={`mailto:${settings.email}`}
                         className="break-all transition-colors hover:text-forest"
                       >
-                        {siteConfig.contact.email}
+                        {settings.email}
                       </a>
                     </dd>
                   </div>
@@ -133,7 +141,7 @@ export default function ContactPage() {
                       Working Hours
                     </dt>
                     <dd className="mt-0.5 text-ink">
-                      Sunday &ndash; Friday, 10:00 AM &ndash; 6:00 PM
+                      {settings.officeHours}
                       <span className="block text-xs text-muted">
                         Saturday by appointment
                       </span>
@@ -161,12 +169,14 @@ export default function ContactPage() {
                 Concert &amp; pageant sponsorships.
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-muted">
-                Partnering on Eastern Echoes, Miss Koshi, or Nepal Kids Idol
-                connects your brand with audiences across Koshi Province and
-                national television.
+                Partnering on {settings.concertName}, Miss Koshi, or Nepal Kids
+                Idol connects your brand with audiences across {settings.province}{' '}
+                and national television.
               </p>
               <a
-                href={`mailto:${siteConfig.contact.email}`}
+                href={`mailto:${settings.email}?subject=${encodeURIComponent(
+                  `Sponsorship Inquiry — ${settings.concertName}`
+                )}`}
                 className="text-link mt-4"
               >
                 <span>Email partnership desk</span>

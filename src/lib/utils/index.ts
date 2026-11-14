@@ -47,6 +47,67 @@ export function phoneWhatsAppNumber(raw: string): string {
   return `977${nepalLocalDigits(raw)}`;
 }
 
+function parseNepalIsoDate(iso: string): Date | null {
+  if (!iso || typeof iso !== 'string') return null;
+  const trimmed = iso.trim();
+  const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(trimmed)
+    ? `${trimmed.length === 16 ? `${trimmed}:00` : trimmed}+05:45`
+    : trimmed;
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * Format an ISO timestamp in Nepal Time for hero/detail banners,
+ * e.g. "Saturday, Dec 19, 2026 • 6:00 PM NPT".
+ */
+export function formatConcertDateLabel(iso: string): string {
+  const date = parseNepalIsoDate(iso);
+  if (!date) return iso || 'Saturday, Dec 19, 2026 • 6:00 PM NPT';
+
+  const datePart = new Intl.DateTimeFormat('en-US', {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'Asia/Kathmandu',
+  }).format(date);
+
+  const timePart = new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kathmandu',
+  }).format(date);
+
+  return `${datePart} • ${timePart} NPT`;
+}
+
+/**
+ * Format an ISO timestamp in Nepal Time for countdown captions,
+ * e.g. "Dec 19, 2026 (6:00 PM)".
+ */
+export function formatConcertShortDate(iso: string): string {
+  const date = parseNepalIsoDate(iso);
+  if (!date) return iso || 'Dec 19, 2026 (6:00 PM)';
+
+  const datePart = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'Asia/Kathmandu',
+  }).format(date);
+
+  const timePart = new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kathmandu',
+  }).format(date);
+
+  return `${datePart} (${timePart})`;
+}
+
 /** Generate a URL-safe slug from text */
 export function slugify(text: string): string {
   return text

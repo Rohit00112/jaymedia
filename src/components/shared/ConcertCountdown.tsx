@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Clock } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, formatConcertShortDate } from '@/lib/utils';
 
 interface ConcertCountdownProps {
   targetDate?: string;
@@ -43,10 +43,12 @@ function pad2(n: number): string {
 
 export default function ConcertCountdown({
   targetDate = '2026-12-19T18:00:00+05:45',
-  label = 'Countdown to Concert • Dec 19, 2026 (6:00 PM)',
+  label,
   compact = false,
   className,
 }: ConcertCountdownProps) {
+  const displayLabel =
+    label ?? `Countdown to Concert • ${formatConcertShortDate(targetDate)}`;
   const [timeLeft, setTimeLeft] = useState<TimeLeft | null>(null);
 
   useEffect(() => {

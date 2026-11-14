@@ -134,7 +134,7 @@ export default function AdminSettingsPage() {
     return (
       <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted">
         <Loader2 className="h-4 w-4 animate-spin text-forest" />
-        <span>Loading configuration from Firestore...</span>
+        <span>Loading configuration...</span>
       </div>
     );
   }
@@ -496,7 +496,7 @@ export default function AdminSettingsPage() {
           4. Public Contact &amp; Social Channels
         </h2>
 
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-ink">
               Official Email
@@ -522,6 +522,21 @@ export default function AdminSettingsPage() {
                 setSettings({ ...settings, phone: e.target.value })
               }
               className="w-full rounded-lg border border-line bg-paper px-3.5 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-ink">
+              Secondary Phone
+            </label>
+            <input
+              type="text"
+              value={settings.secondaryPhone}
+              onChange={(e) =>
+                setSettings({ ...settings, secondaryPhone: e.target.value })
+              }
+              placeholder="e.g. 9802708000"
+              className="w-full rounded-lg border border-line bg-paper px-3.5 py-2.5 text-sm text-ink placeholder:text-faint focus:border-forest focus:outline-none"
             />
           </div>
         </div>

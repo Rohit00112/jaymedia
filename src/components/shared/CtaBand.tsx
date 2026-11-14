@@ -1,8 +1,13 @@
+'use client';
+
 import Link from 'next/link';
 import Reveal from '@/components/motion/Reveal';
-import { siteConfig } from '@/config/site';
+import { useSiteSettings } from '@/hooks';
+import { formatPhoneIntl } from '@/lib/utils';
 
 export default function CtaBand() {
+  const settings = useSiteSettings();
+
   return (
     <section className="border-t border-line bg-white py-14 md:py-16">
       <div className="container-ed">
@@ -12,9 +17,11 @@ export default function CtaBand() {
               Plan your next concert, launch, or live event.
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-muted">
-              Connect with our team in Biratnagar ({siteConfig.contact.formattedPhone} /{' '}
-              {siteConfig.contact.formattedSecondaryPhone}) for stage production, event
-              management, and sponsorship partnerships.
+              Connect with our team in {settings.city} ({formatPhoneIntl(settings.phone)}
+              {settings.secondaryPhone
+                ? ` / ${formatPhoneIntl(settings.secondaryPhone)}`
+                : ''}
+              ) for stage production, event management, and sponsorship partnerships.
             </p>
           </div>
 

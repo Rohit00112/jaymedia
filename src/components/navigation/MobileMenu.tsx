@@ -7,8 +7,13 @@ import { usePathname } from 'next/navigation';
 import { X, Mail, Phone, Ticket, ArrowUpRight } from 'lucide-react';
 import { navigation } from '@/config/navigation';
 import { siteConfig } from '@/config/site';
-import { cn, formatPhoneIntl, phoneTelHref } from '@/lib/utils';
-import { useEscapeKey, useBodyLock } from '@/hooks';
+import {
+  cn,
+  formatConcertDateLabel,
+  formatPhoneIntl,
+  phoneTelHref,
+} from '@/lib/utils';
+import { useEscapeKey, useBodyLock, useSiteSettings } from '@/hooks';
 
 interface MobileMenuProps {
   isOpen: boolean;
@@ -17,6 +22,7 @@ interface MobileMenuProps {
 
 export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
   const pathname = usePathname();
+  const settings = useSiteSettings();
   const overlayRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -95,18 +101,19 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
           {/* Flagship Concert Card */}
           <div className="mb-6 rounded-xl border border-forest/20 bg-forest-soft/70 p-4">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-forest">
-              Flagship Concert • Itahari Stadium
+              Flagship Concert • {settings.concertVenue.split(',')[0]}
             </p>
             <h3 className="mt-1 text-base font-bold text-ink">
-              Eastern Echoes • Atif Aslam Live
+              {settings.concertName} • Atif Aslam Live
             </h3>
             <p className="mt-0.5 text-xs text-muted">
-              Saturday, Dec 19, 2026 (Poush 4) • 6:00 PM Onwards
+              {formatConcertDateLabel(settings.concertDateIso)} •{' '}
+              {settings.concertVenue}
             </p>
 
             <div className="mt-3 flex items-center gap-2.5">
               <a
-                href="https://events.khalti.com/events/ET26BJD3F93W"
+                href={settings.concertTicketUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-primary flex-1 justify-center py-2 text-xs font-semibold shadow-xs"
@@ -164,22 +171,22 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
 
           <div className="space-y-2 text-xs text-muted">
             <p className="font-medium text-ink">
-              {siteConfig.location.address}, {siteConfig.location.city}
+              {settings.address}, {settings.city}
             </p>
             <div className="flex flex-wrap items-center gap-4 pt-1">
               <a
-                href={phoneTelHref(siteConfig.contact.phone)}
+                href={phoneTelHref(settings.phone)}
                 className="inline-flex items-center gap-1.5 hover:text-ink"
               >
                 <Phone className="h-3.5 w-3.5" />
-                {formatPhoneIntl(siteConfig.contact.phone)}
+                {formatPhoneIntl(settings.phone)}
               </a>
               <a
-                href={`mailto:${siteConfig.contact.email}`}
+                href={`mailto:${settings.email}`}
                 className="inline-flex items-center gap-1.5 hover:text-ink"
               >
                 <Mail className="h-3.5 w-3.5" />
-                {siteConfig.contact.email}
+                {settings.email}
               </a>
             </div>
           </div>

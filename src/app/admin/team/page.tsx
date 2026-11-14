@@ -152,7 +152,7 @@ export default function AdminTeamPage() {
   }
 
   async function handleDelete(slug: string, name: string) {
-    if (!window.confirm(`Remove "${name}" from Team Roster in Firestore?`)) {
+    if (!window.confirm(`Remove "${name}" from Team Roster?`)) {
       return;
     }
     const res = await fetch(`/api/team?slug=${encodeURIComponent(slug)}`, {
@@ -174,8 +174,7 @@ export default function AdminTeamPage() {
             Leadership &amp; Team
           </h1>
           <p className="mt-1 text-sm text-muted">
-            Manage executive profiles, portraits, and leadership credits stored
-            in Cloud Firestore.
+            Manage executive profiles, portraits, and leadership credits.
           </p>
         </div>
 
@@ -192,7 +191,7 @@ export default function AdminTeamPage() {
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted">
           <Loader2 className="h-4 w-4 animate-spin text-forest" />
-          <span>Loading team profiles from Firestore...</span>
+          <span>Loading team profiles...</span>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2">

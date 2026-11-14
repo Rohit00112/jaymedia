@@ -165,7 +165,7 @@ export default function AdminNewsPage() {
   }
 
   async function handleDelete(slug: string, title: string) {
-    if (!window.confirm(`Delete "${title}" from Firestore?`)) return;
+    if (!window.confirm(`Delete "${title}" permanently?`)) return;
     const res = await fetch(`/api/news?slug=${encodeURIComponent(slug)}`, {
       method: 'DELETE',
     });
@@ -186,7 +186,7 @@ export default function AdminNewsPage() {
           </h1>
           <p className="mt-1 text-sm text-muted">
             Publish official announcements, concert updates, and coronation
-            reports to Cloud Firestore.
+            reports.
           </p>
         </div>
 

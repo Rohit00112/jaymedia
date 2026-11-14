@@ -303,7 +303,7 @@ export default function AdminVideosPage() {
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted">
           <Loader2 className="h-4 w-4 animate-spin text-forest" />
-          <span>Loading videos from Cloud Firestore...</span>
+          <span>Loading videos...</span>
         </div>
       ) : filteredVideos.length === 0 ? (
         <div className="rounded-xl border border-line bg-white p-12 text-center">

@@ -4,13 +4,29 @@ import { ArrowUpRight, Calendar, MapPin, PhoneCall } from 'lucide-react';
 import Reveal from '@/components/motion/Reveal';
 import ConcertCountdown from '@/components/shared/ConcertCountdown';
 import type { EventDetailData } from '@/config/events-data';
+import type { SettingsDocument } from '@/lib/backend/schemas';
+import { formatConcertDateLabel, phoneTelHref } from '@/lib/utils';
 
 interface HeroEventShowcaseProps {
   event: EventDetailData;
+  settings?: Partial<SettingsDocument>;
 }
 
-export default function HeroEventShowcase({ event }: HeroEventShowcaseProps) {
+export default function HeroEventShowcase({
+  event,
+  settings,
+}: HeroEventShowcaseProps) {
   const heroImage = event.heroStageImage || event.image;
+  const concertTitle = settings?.concertName || event.title;
+  const concertVenue =
+    settings?.concertVenue || event.coverageLabel || event.location;
+  const concertDateIso =
+    settings?.concertDateIso || '2026-12-19T18:00:00+05:45';
+  const concertDateDisplay = settings?.concertDateIso
+    ? formatConcertDateLabel(settings.concertDateIso)
+    : event.seasonOrYear;
+  const ticketUrl = settings?.concertTicketUrl || event.ticketUrl;
+  const hotlinePhone = settings?.phone || '9851143338';
 
   return (
     <div className="container-ed">
@@ -19,11 +35,11 @@ export default function HeroEventShowcase({ event }: HeroEventShowcaseProps) {
         <div className="lg:col-span-6">
           <Reveal y={14}>
             <h1 className="text-3xl font-semibold tracking-tight text-ink sm:text-4xl lg:text-5xl">
-              {event.title}
+              {concertTitle}
             </h1>
 
             <p className="mt-2 text-base font-medium text-forest sm:text-lg">
-              Atif Aslam Live in Concert &mdash; Itahari Stadium
+              Atif Aslam Live in Concert &mdash; {concertVenue.split(',')[0]}
             </p>
 
             <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted sm:text-base">
@@ -39,17 +55,17 @@ export default function HeroEventShowcase({ event }: HeroEventShowcaseProps) {
           >
             <div className="flex items-center gap-2">
               <Calendar className="h-4 w-4 shrink-0 text-forest" />
-              <span>{event.seasonOrYear}</span>
+              <span>{concertDateDisplay}</span>
             </div>
             <div className="flex items-center gap-2">
               <MapPin className="h-4 w-4 shrink-0 text-forest" />
-              <span>{event.coverageLabel}</span>
+              <span>{concertVenue}</span>
             </div>
           </Reveal>
 
           {/* Live Concert Countdown */}
           <Reveal y={14} delay={0.11} className="mt-6 max-w-lg">
-            <ConcertCountdown />
+            <ConcertCountdown targetDate={concertDateIso} />
           </Reveal>
 
           {/* Primary Actions */}
@@ -58,9 +74,9 @@ export default function HeroEventShowcase({ event }: HeroEventShowcaseProps) {
             delay={0.16}
             className="mt-6 flex flex-wrap items-center gap-3"
           >
-            {event.ticketUrl && (
+            {ticketUrl && (
               <a
-                href={event.ticketUrl}
+                href={ticketUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-primary"
@@ -75,7 +91,7 @@ export default function HeroEventShowcase({ event }: HeroEventShowcaseProps) {
             </Link>
 
             <a
-              href="tel:+9779851143338"
+              href={phoneTelHref(hotlinePhone)}
               className="inline-flex items-center gap-2 rounded-lg border border-forest/25 bg-forest-soft px-4 py-2.5 text-sm font-semibold text-forest shadow-xs transition-all duration-200 hover:border-forest hover:bg-forest hover:text-white hover:shadow-md"
             >
               <PhoneCall className="h-4 w-4 shrink-0 transition-colors" />
@@ -93,7 +109,7 @@ export default function HeroEventShowcase({ event }: HeroEventShowcaseProps) {
             <div className="relative aspect-[5/4] w-full overflow-hidden">
               <Image
                 src={heroImage}
-                alt={event.title}
+                alt={concertTitle}
                 fill
                 priority
                 sizes="(max-width: 1024px) 100vw, 50vw"

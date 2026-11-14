@@ -168,7 +168,7 @@ function EditEventForm({ id }: { id: string }) {
   };
 
   const handleDelete = async () => {
-    if (!window.confirm(`Delete "${title}" permanently from Firestore?`)) {
+    if (!window.confirm(`Delete "${title}" permanently?`)) {
       return;
     }
     const res = await fetch(
@@ -220,7 +220,7 @@ function EditEventForm({ id }: { id: string }) {
       {saved && (
         <div className="flex items-center gap-2 rounded-xl border border-forest/25 bg-forest-soft p-4 text-xs font-medium text-forest">
           <CheckCircle2 className="h-4 w-4" />
-          <span>Changes saved to Cloud Firestore! Redirecting...</span>
+          <span>Changes saved! Redirecting...</span>
         </div>
       )}
 

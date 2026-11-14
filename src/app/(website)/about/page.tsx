@@ -14,7 +14,9 @@ import CtaBand from '@/components/shared/CtaBand';
 import Reveal from '@/components/motion/Reveal';
 import AnimeStaggerContainer from '@/components/motion/AnimeStaggerContainer';
 import { TEAM_PROFILES } from '@/config/team-data';
+import { getSettingsRepo } from '@/lib/backend/repository';
 import { generatePageMetadata, generateBreadcrumbSchema } from '@/lib/seo';
+import { formatPhoneIntl } from '@/lib/utils';
 
 export const metadata: Metadata = generatePageMetadata({
   title: 'About Us | Jay Media Management Pvt. Ltd.',
@@ -76,7 +78,12 @@ const MILESTONES = [
   },
 ];
 
-export default function AboutPage() {
+export default async function AboutPage() {
+  const settings = await getSettingsRepo();
+  const phoneDisplay = settings.secondaryPhone
+    ? `${formatPhoneIntl(settings.phone)} / ${formatPhoneIntl(settings.secondaryPhone)}`
+    : formatPhoneIntl(settings.phone);
+
   const breadcrumbSchema = generateBreadcrumbSchema([
     { name: 'Home', url: '/' },
     { name: 'About', url: '/about' },
@@ -91,12 +98,12 @@ export default function AboutPage() {
       <PageHero
         eyebrow="About Jay Media Management"
         title="Orchestrating live events, television, and cinema since 2013."
-        description="Registered in Biratnagar, Nepal — uniting cinema production, award shows, national television talent competitions, and corporate brand experiences."
+        description={`Registered in ${settings.city}, ${settings.country} — uniting cinema production, award shows, national television talent competitions, and corporate brand experiences.`}
         meta={[
           { label: 'Established', value: '2013 (Reg. 2014)' },
-          { label: 'Headquarters', value: 'Central Mall, Biratnagar' },
+          { label: 'Headquarters', value: `${settings.address}, ${settings.city}` },
           { label: 'Leadership', value: 'Jay Raj Roy & Neesha Khatiwada' },
-          { label: 'Phone', value: '+977 9851143338 / +977 9802708000' },
+          { label: 'Phone', value: phoneDisplay },
         ]}
       />
 

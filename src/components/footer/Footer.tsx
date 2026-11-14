@@ -1,8 +1,11 @@
+'use client';
+
 import Link from 'next/link';
 import Image from 'next/image';
 import { Mail, MapPin, Phone } from 'lucide-react';
 import { EVENTS_DATA } from '@/config/events-data';
 import { siteConfig } from '@/config/site';
+import { useSiteSettings } from '@/hooks';
 import { cn, formatPhoneIntl, phoneTelHref } from '@/lib/utils';
 
 function YouTubeIcon({ className }: { className?: string }) {
@@ -63,38 +66,42 @@ const quickLinks = [
   { label: 'Contact', href: '/contact' },
 ] as const;
 
-const eventLinks = [
-  ...EVENTS_DATA.map((event) => ({
-    label: event.title,
-    href: `/events/${event.slug}`,
-  })),
-  { label: 'All Productions', href: '/events' },
-] as const;
-
-const socialLinks = [
-  {
-    label: 'YouTube',
-    href: siteConfig.social.youtube,
-    icon: YouTubeIcon,
-    hoverClass: 'hover:text-[#FF0000] hover:border-[#FF0000]/30',
-  },
-  {
-    label: 'Facebook',
-    href: siteConfig.social.facebook,
-    icon: FacebookIcon,
-    hoverClass: 'hover:text-[#1877F2] hover:border-[#1877F2]/30',
-  },
-  {
-    label: 'Instagram',
-    href: siteConfig.social.instagram,
-    icon: InstagramIcon,
-    hoverClass: 'hover:text-[#E4405F] hover:border-[#E4405F]/30',
-  },
-].filter((social) => Boolean(social.href));
-
 export function Footer() {
-  const { location, contact } = siteConfig;
-  const fullAddress = `${location.address}, ${location.city}, ${location.country}`;
+  const settings = useSiteSettings();
+
+  const fullAddress = `${settings.address}, ${settings.city}, ${settings.country}`;
+
+  const eventLinks = [
+    ...EVENTS_DATA.map((event) => ({
+      label:
+        event.slug === 'atif-aslam-live-in-nepal'
+          ? settings.concertName || event.title
+          : event.title,
+      href: `/events/${event.slug}`,
+    })),
+    { label: 'All Productions', href: '/events' },
+  ];
+
+  const socialLinks = [
+    {
+      label: 'YouTube',
+      href: settings.youtube,
+      icon: YouTubeIcon,
+      hoverClass: 'hover:text-[#FF0000] hover:border-[#FF0000]/30',
+    },
+    {
+      label: 'Facebook',
+      href: settings.facebook,
+      icon: FacebookIcon,
+      hoverClass: 'hover:text-[#1877F2] hover:border-[#1877F2]/30',
+    },
+    {
+      label: 'Instagram',
+      href: settings.instagram,
+      icon: InstagramIcon,
+      hoverClass: 'hover:text-[#E4405F] hover:border-[#E4405F]/30',
+    },
+  ].filter((social) => Boolean(social.href));
 
   return (
     <footer className="border-t border-line bg-paper-deep text-ink">
@@ -103,12 +110,12 @@ export function Footer() {
         <div className="lg:col-span-4">
           <Link
             href="/"
-            aria-label="Jay Media Management Pvt. Ltd."
+            aria-label={settings.companyName}
             className="inline-block"
           >
             <Image
               src={siteConfig.logo}
-              alt="Jay Media Management Pvt. Ltd."
+              alt={settings.companyName}
               width={132}
               height={52}
               className="h-8 w-auto object-contain"
@@ -116,9 +123,9 @@ export function Footer() {
           </Link>
 
           <p className="mt-4 max-w-xs text-sm leading-relaxed text-muted">
-            Established in 2013 in Biratnagar, Koshi Province. Live concerts,
+            Established in 2013 in {settings.city}, {settings.province}. Live concerts,
             national reality television shows, pageants, and feature film
-            production across Nepal.
+            production across {settings.country}.
           </p>
 
           <div className="mt-5 flex flex-wrap gap-2">
@@ -130,7 +137,7 @@ export function Footer() {
                   href={social.href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label={`Jay Media Management on ${social.label}`}
+                  aria-label={`${settings.companyName} on ${social.label}`}
                   className={cn(
                     'inline-flex items-center gap-2 rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink transition-all duration-200 hover:border-line-strong hover:bg-sand',
                     social.hoverClass
@@ -198,17 +205,17 @@ export function Footer() {
                 rel="noopener noreferrer"
                 className="leading-relaxed transition-colors hover:text-ink"
               >
-                {location.address}, {location.city}, {location.country}
+                {settings.address}, {settings.city}, {settings.country}
               </a>
             </li>
 
             <li className="flex items-start gap-2.5">
               <Mail className="mt-0.5 h-4 w-4 shrink-0 text-forest" />
               <a
-                href={`mailto:${contact.email}`}
+                href={`mailto:${settings.email}`}
                 className="break-all transition-colors hover:text-ink"
               >
-                {contact.email}
+                {settings.email}
               </a>
             </li>
 
@@ -216,18 +223,22 @@ export function Footer() {
               <Phone className="mt-0.5 h-4 w-4 shrink-0 text-forest" />
               <div className="flex flex-wrap items-center gap-x-2">
                 <a
-                  href={phoneTelHref(contact.phone)}
+                  href={phoneTelHref(settings.phone)}
                   className="transition-colors hover:text-ink"
                 >
-                  {formatPhoneIntl(contact.phone)}
+                  {formatPhoneIntl(settings.phone)}
                 </a>
-                <span className="text-line-strong">/</span>
-                <a
-                  href={phoneTelHref(contact.secondaryPhone)}
-                  className="transition-colors hover:text-ink"
-                >
-                  {formatPhoneIntl(contact.secondaryPhone)}
-                </a>
+                {settings.secondaryPhone && (
+                  <>
+                    <span className="text-line-strong">/</span>
+                    <a
+                      href={phoneTelHref(settings.secondaryPhone)}
+                      className="transition-colors hover:text-ink"
+                    >
+                      {formatPhoneIntl(settings.secondaryPhone)}
+                    </a>
+                  </>
+                )}
               </div>
             </li>
           </ul>
@@ -237,7 +248,7 @@ export function Footer() {
       <div className="border-t border-line py-5">
         <div className="container-ed flex flex-col justify-between gap-2 text-xs text-muted sm:flex-row sm:items-center">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <p>&copy; 2026 Jay Media Management Pvt. Ltd. All rights reserved.</p>
+            <p>&copy; 2026 {settings.companyName} All rights reserved.</p>
             <span className="hidden text-line-strong sm:inline">&bull;</span>
             <p className="text-ink-soft">
               Managed by <Link href="https://astratech.com.np" target="_blank" rel="noopener noreferrer" className="text-ink-soft">Astra Technology Horizon Pvt. Ltd.</Link>

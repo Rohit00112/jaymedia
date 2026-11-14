@@ -79,7 +79,7 @@ export default function AdminEventsPage() {
   async function handleDelete(event: EventDetailData) {
     if (
       !window.confirm(
-        `Delete "${event.title}" from the production catalog? This action removes it from Firestore.`
+        `Delete "${event.title}" from the production catalog? This action cannot be undone.`
       )
     ) {
       return;
@@ -125,7 +125,7 @@ export default function AdminEventsPage() {
           </h1>
           <p className="mt-1 text-sm text-muted">
             Create, edit, publish, or remove live concerts, pageants, and talent
-            franchises in Cloud Firestore.
+            franchises.
           </p>
         </div>
 
@@ -206,7 +206,7 @@ export default function AdminEventsPage() {
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted">
             <Loader2 className="h-4 w-4 animate-spin text-forest" />
-            <span>Loading productions from Firestore...</span>
+            <span>Loading productions...</span>
           </div>
         ) : filteredEvents.length === 0 ? (
           <div className="p-12 text-center text-sm text-muted">

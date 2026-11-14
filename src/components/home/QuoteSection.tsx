@@ -14,7 +14,7 @@ import SectionHeading from '@/components/shared/SectionHeading';
 import Reveal from '@/components/motion/Reveal';
 import PhoneInput from '@/components/forms/PhoneInput';
 import { WhatsAppIcon } from '@/components/shared/BrandIcons';
-import { siteConfig } from '@/config/site';
+import { useSiteSettings } from '@/hooks';
 import { formatPhoneIntl, phoneTelHref, phoneWhatsAppNumber } from '@/lib/utils';
 
 const PRODUCTION_DISCIPLINES = [
@@ -28,6 +28,7 @@ const PRODUCTION_DISCIPLINES = [
 ] as const;
 
 export default function QuoteSection() {
+  const settings = useSiteSettings();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -39,7 +40,7 @@ export default function QuoteSection() {
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState('');
 
-  const whatsappUrl = `https://wa.me/${phoneWhatsAppNumber(siteConfig.contact.phone)}?text=${encodeURIComponent(
+  const whatsappUrl = `https://wa.me/${phoneWhatsAppNumber(settings.phone)}?text=${encodeURIComponent(
     'Hello Jay Media Management, I have an inquiry regarding your upcoming events and sponsorships.'
   )}`;
 
@@ -281,18 +282,22 @@ export default function QuoteSection() {
                   <span>
                     Direct hotline:{' '}
                     <a
-                      href={phoneTelHref(siteConfig.contact.phone)}
+                      href={phoneTelHref(settings.phone)}
                       className="font-semibold text-ink hover:text-forest"
                     >
-                      {formatPhoneIntl(siteConfig.contact.phone)}
+                      {formatPhoneIntl(settings.phone)}
                     </a>
-                    {' / '}
-                    <a
-                      href={phoneTelHref(siteConfig.contact.secondaryPhone)}
-                      className="font-semibold text-ink hover:text-forest"
-                    >
-                      {formatPhoneIntl(siteConfig.contact.secondaryPhone)}
-                    </a>
+                    {settings.secondaryPhone && (
+                      <>
+                        {' / '}
+                        <a
+                          href={phoneTelHref(settings.secondaryPhone)}
+                          className="font-semibold text-ink hover:text-forest"
+                        >
+                          {formatPhoneIntl(settings.secondaryPhone)}
+                        </a>
+                      </>
+                    )}
                   </span>
 
                   <span className="text-line-strong">•</span>

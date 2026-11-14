@@ -1,6 +1,99 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react';
+import { siteConfig } from '@/config/site';
+
+export interface PublicSiteSettings {
+  companyName: string;
+  shortName: string;
+  tagline: string;
+  description: string;
+  address: string;
+  city: string;
+  province: string;
+  country: string;
+  email: string;
+  phone: string;
+  secondaryPhone: string;
+  officeHours: string;
+  facebook: string;
+  instagram: string;
+  youtube: string;
+  concertName: string;
+  concertDateIso: string;
+  concertVenue: string;
+  concertTicketUrl: string;
+  announcementEnabled: boolean;
+  announcementTitle: string;
+  announcementSubtitle: string;
+  announcementNote: string;
+  announcementCtaLabel: string;
+  announcementCtaUrl: string;
+}
+
+export const DEFAULT_PUBLIC_SETTINGS: PublicSiteSettings = {
+  companyName: siteConfig.name,
+  shortName: siteConfig.shortName,
+  tagline: siteConfig.tagline,
+  description: siteConfig.description,
+  address: siteConfig.location.address,
+  city: siteConfig.location.city,
+  province: siteConfig.location.province,
+  country: siteConfig.location.country,
+  email: siteConfig.contact.email,
+  phone: siteConfig.contact.phone,
+  secondaryPhone: siteConfig.contact.secondaryPhone,
+  officeHours: 'Sun – Fri: 10:00 AM – 6:00 PM NPT',
+  facebook: siteConfig.social.facebook,
+  instagram: siteConfig.social.instagram,
+  youtube: siteConfig.social.youtube,
+  concertName: 'Eastern Echoes',
+  concertDateIso: '2026-12-19T18:00:00+05:45',
+  concertVenue: 'Itahari Stadium (Rangasala), Sunsari',
+  concertTicketUrl: 'https://events.khalti.com/events/ET26BJD3F93W',
+  announcementEnabled: true,
+  announcementTitle: 'Atif Aslam Live in Nepal',
+  announcementSubtitle: 'Saturday, Dec 19, 2026 at Itahari Stadium',
+  announcementNote: 'Official Digital Tickets on Khalti',
+  announcementCtaLabel: 'Book Now',
+  announcementCtaUrl: 'https://events.khalti.com/events/ET26BJD3F93W',
+};
+
+let pendingSettingsFetch: Promise<Partial<PublicSiteSettings> | null> | null = null;
+
+function fetchLatestPublicSettings(): Promise<Partial<PublicSiteSettings> | null> {
+  if (!pendingSettingsFetch) {
+    pendingSettingsFetch = fetch('/api/settings', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => (data?.settings as Partial<PublicSiteSettings>) ?? null)
+      .catch(() => null)
+      .finally(() => {
+        pendingSettingsFetch = null;
+      });
+  }
+  return pendingSettingsFetch;
+}
+
+/**
+ * Subscribe to dynamic public site settings configured in Admin Settings.
+ */
+export function useSiteSettings(): PublicSiteSettings {
+  const [settings, setSettings] = useState<PublicSiteSettings>(DEFAULT_PUBLIC_SETTINGS);
+
+  useEffect(() => {
+    let active = true;
+    fetchLatestPublicSettings().then((incoming) => {
+      if (active && incoming) {
+        setSettings((prev) => ({ ...prev, ...incoming }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return settings;
+}
 
 /**
  * Intersection Observer hook for scroll-triggered animations.

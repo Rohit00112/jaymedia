@@ -109,7 +109,7 @@ export default function AdminInquiriesPage() {
   }
 
   async function handleDeleteInquiry(id: string) {
-    if (!window.confirm('Delete this inquiry permanently from Firestore?')) {
+    if (!window.confirm('Delete this inquiry permanently?')) {
       return;
     }
     const res = await fetch(`/api/inquiries?id=${encodeURIComponent(id)}`, {
@@ -179,7 +179,7 @@ export default function AdminInquiriesPage() {
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted">
           <Loader2 className="h-4 w-4 animate-spin text-forest" />
-          <span>Loading inquiries from Cloud Firestore...</span>
+          <span>Loading inquiries...</span>
         </div>
       ) : (
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
@@ -300,7 +300,7 @@ export default function AdminInquiriesPage() {
                 {savedToast && (
                   <div className="flex items-center gap-2 rounded-lg bg-forest-soft px-3.5 py-2 text-xs font-medium text-forest">
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>Updated in Cloud Firestore.</span>
+                    <span>Inquiry updated.</span>
                   </div>
                 )}
 

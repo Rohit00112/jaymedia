@@ -10,7 +10,7 @@ import {
   ConcertModalPopup,
 } from '@/components/home';
 import { generatePageMetadata } from '@/lib/seo';
-import { listVideosRepo } from '@/lib/backend/repository';
+import { getSettingsRepo, listVideosRepo } from '@/lib/backend/repository';
 
 export const instant = false;
 
@@ -22,7 +22,10 @@ export const metadata = generatePageMetadata({
 });
 
 export default async function HomePage() {
-  const videos = await listVideosRepo();
+  const [videos, settings] = await Promise.all([
+    listVideosRepo(),
+    getSettingsRepo(),
+  ]);
 
   return (
     <>
@@ -30,7 +33,7 @@ export default async function HomePage() {
       <HeroSection />
       <FeaturedEventsSection />
       <IntroSection />
-      <ShowreelSection initialVideos={videos} />
+      <ShowreelSection initialVideos={videos} youtubeUrl={settings.youtube} />
       <TeamSection />
       <JournalSection />
       <FacebookFeedSection />

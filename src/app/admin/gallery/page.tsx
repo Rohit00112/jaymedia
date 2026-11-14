@@ -128,7 +128,7 @@ export default function AdminGalleryPage() {
   }
 
   async function handleDelete(id: string, title: string) {
-    if (!window.confirm(`Delete "${title}" from Gallery Vault in Firestore?`)) {
+    if (!window.confirm(`Delete "${title}" from Gallery Vault?`)) {
       return;
     }
     const res = await fetch(`/api/gallery?id=${encodeURIComponent(id)}`, {
@@ -192,7 +192,7 @@ export default function AdminGalleryPage() {
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted">
           <Loader2 className="h-4 w-4 animate-spin text-forest" />
-          <span>Loading gallery archive from Firestore...</span>
+          <span>Loading gallery archive...</span>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

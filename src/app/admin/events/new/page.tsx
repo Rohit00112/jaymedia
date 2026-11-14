@@ -182,7 +182,7 @@ export default function AdminNewEventPage() {
       {saved && (
         <div className="flex items-center gap-2 rounded-xl border border-forest/25 bg-forest-soft p-4 text-xs font-medium text-forest">
           <CheckCircle2 className="h-4 w-4" />
-          <span>Production saved to Cloud Firestore! Redirecting...</span>
+          <span>Production saved! Redirecting...</span>
         </div>
       )}
 

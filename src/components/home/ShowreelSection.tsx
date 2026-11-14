@@ -6,6 +6,7 @@ import { Play, Video as VideoIcon } from 'lucide-react';
 import SectionHeading from '@/components/shared/SectionHeading';
 import Reveal from '@/components/motion/Reveal';
 import { OFFICIAL_VIDEOS, type VideoReelItem } from '@/config/videos-data';
+import { siteConfig } from '@/config/site';
 import type { VideoDocument } from '@/lib/backend/schemas';
 import { cn } from '@/lib/utils';
 import { getYouTubeThumbnail, getYouTubeEmbedUrl } from '@/lib/youtube';
@@ -14,9 +15,13 @@ type VideoItem = VideoDocument | VideoReelItem;
 
 interface ShowreelSectionProps {
   initialVideos?: VideoItem[];
+  youtubeUrl?: string;
 }
 
-export default function ShowreelSection({ initialVideos }: ShowreelSectionProps) {
+export default function ShowreelSection({
+  initialVideos,
+  youtubeUrl,
+}: ShowreelSectionProps) {
   const [videos, setVideos] = useState<VideoItem[]>(() => {
     if (initialVideos && initialVideos.length > 0) {
       return initialVideos;
@@ -77,7 +82,7 @@ export default function ShowreelSection({ initialVideos }: ShowreelSectionProps)
           title="Watch our live productions."
           description="Highlights, grand finales, and official announcements from our YouTube archive."
           link={{
-            href: 'https://www.youtube.com/@JayMediaManagementPvtLtd',
+            href: youtubeUrl || siteConfig.social.youtube,
             label: 'YouTube Channel',
           }}
         />

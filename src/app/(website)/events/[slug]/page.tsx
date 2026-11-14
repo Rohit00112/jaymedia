@@ -12,9 +12,14 @@ import EventShareAndCalendar from '@/components/events/EventShareAndCalendar';
 import EventStickyTicketBar from '@/components/events/EventStickyTicketBar';
 import ConcertFaqSection from '@/components/events/ConcertFaqSection';
 import { EVENTS_DATA } from '@/config/events-data';
-import { getEventRepo, listEventsRepo } from '@/lib/backend/repository';
+import {
+  getEventRepo,
+  getSettingsRepo,
+  listEventsRepo,
+} from '@/lib/backend/repository';
 import { generatePageMetadata, generateBreadcrumbSchema } from '@/lib/seo';
 import { siteConfig } from '@/config/site';
+import { formatConcertDateLabel } from '@/lib/utils';
 
 interface Props {
   params: Promise<{ slug: string }>;
@@ -42,9 +47,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function EventDetailPage({ params }: Props) {
   const { slug } = await params;
-  const allEvents = await listEventsRepo();
-  const event =
-    (await getEventRepo(slug)) || EVENTS_DATA.find((e) => e.slug === slug);
+  const [allEvents, repoEvent, settings] = await Promise.all([
+    listEventsRepo(),
+    getEventRepo(slug),
+    getSettingsRepo(),
+  ]);
+  const event = repoEvent || EVENTS_DATA.find((e) => e.slug === slug);
 
   if (!event) {
     notFound();
@@ -55,30 +63,54 @@ export default async function EventDetailPage({ params }: Props) {
     allEvents[(Math.max(0, currentIndex) + 1) % Math.max(1, allEvents.length)];
 
   const isConcert = event.slug === 'atif-aslam-live-in-nepal';
+  const effectiveTitle = isConcert
+    ? settings.concertName || event.title
+    : event.title;
+  const effectiveTicketUrl = isConcert
+    ? settings.concertTicketUrl || event.ticketUrl
+    : event.ticketUrl;
+  const effectiveVenue = isConcert
+    ? settings.concertVenue || event.location
+    : event.location;
+  const effectiveDateIso = isConcert
+    ? settings.concertDateIso || '2026-12-19T18:00:00+05:45'
+    : undefined;
+  const effectiveEndIso = (() => {
+    if (!effectiveDateIso) return undefined;
+    const ms = new Date(effectiveDateIso).getTime();
+    if (Number.isNaN(ms)) return '2026-12-19T23:00:00+05:45';
+    return new Date(ms + 5 * 60 * 60 * 1000).toISOString();
+  })();
+  const effectiveSeasonOrYear =
+    isConcert && settings.concertDateIso
+      ? formatConcertDateLabel(settings.concertDateIso)
+      : event.seasonOrYear;
 
   const eventJsonLd = {
     '@context': 'https://schema.org',
     '@type': isConcert ? 'MusicEvent' : 'Event',
-    name: isConcert ? 'Eastern Echoes — Atif Aslam Live in Nepal' : event.title,
+    name: isConcert
+      ? `${effectiveTitle} — Atif Aslam Live in Nepal`
+      : effectiveTitle,
     description: event.summary,
-    startDate: isConcert ? '2026-12-19T18:00:00+05:45' : undefined,
-    endDate: isConcert ? '2026-12-19T23:00:00+05:45' : undefined,
+    startDate: effectiveDateIso,
+    endDate: effectiveEndIso,
     eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
     eventStatus: 'https://schema.org/EventScheduled',
     location: {
       '@type': 'Place',
-      name: event.location,
+      name: effectiveVenue,
       address: {
         '@type': 'PostalAddress',
-        addressLocality: isConcert ? 'Itahari' : 'Biratnagar',
-        addressRegion: 'Koshi Province',
+        addressLocality: isConcert ? 'Itahari' : settings.city,
+        addressRegion: settings.province,
         addressCountry: 'NP',
       },
     },
     image: [event.image, event.heroStageImage, event.coverBanner].filter(Boolean),
     organizer: {
       '@type': 'Organization',
-      name: siteConfig.name,
+      name: settings.companyName,
       url: siteConfig.url,
     },
     ...(isConcert
@@ -89,11 +121,11 @@ export default async function EventDetailPage({ params }: Props) {
           },
         }
       : {}),
-    ...(event.ticketUrl
+    ...(effectiveTicketUrl
       ? {
           offers: {
             '@type': 'Offer',
-            url: event.ticketUrl,
+            url: effectiveTicketUrl,
             priceCurrency: 'NPR',
             availability: 'https://schema.org/InStock',
             validFrom: '2025-01-01T00:00:00+05:45',
@@ -105,7 +137,7 @@ export default async function EventDetailPage({ params }: Props) {
   const breadcrumbJsonLd = generateBreadcrumbSchema([
     { name: 'Home', url: '/' },
     { name: 'Events', url: '/events' },
-    { name: event.title, url: `/events/${event.slug}` },
+    { name: effectiveTitle, url: `/events/${event.slug}` },
   ]);
 
   return (
@@ -121,17 +153,17 @@ export default async function EventDetailPage({ params }: Props) {
 
       <PageHero
         breadcrumb={{ label: 'All productions', href: '/events' }}
-        eyebrow={`${event.category} • ${event.seasonOrYear}`}
-        title={event.title}
+        eyebrow={`${event.category} • ${effectiveSeasonOrYear}`}
+        title={effectiveTitle}
         description={event.tagline}
         image={event.image || event.coverBanner || event.heroStageImage}
-        imageAlt={event.title}
+        imageAlt={effectiveTitle}
         meta={[
-          { label: 'Date / Season', value: event.seasonOrYear },
-          { label: 'Venue / Scope', value: event.location },
-          { label: 'Organizer', value: 'Jay Media Management' },
+          { label: 'Date / Season', value: effectiveSeasonOrYear },
+          { label: 'Venue / Scope', value: effectiveVenue },
+          { label: 'Organizer', value: settings.companyName },
           {
-            label: event.ticketUrl ? 'Ticketing Partner' : 'Format',
+            label: effectiveTicketUrl ? 'Ticketing Partner' : 'Format',
             value: event.ticketPartner || 'Live & Broadcast',
           },
         ]}
@@ -145,7 +177,7 @@ export default async function EventDetailPage({ params }: Props) {
               Overview
             </p>
             <h2 className="mt-2 text-2xl font-semibold text-ink sm:text-3xl">
-              About {event.title}
+              About {effectiveTitle}
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-muted sm:text-base">
               {event.overview}
@@ -169,18 +201,21 @@ export default async function EventDetailPage({ params }: Props) {
           <Reveal delay={0.08} className="lg:col-span-5 space-y-6">
             <div className="rounded-xl border border-line bg-paper-deep/50 p-6">
               <span className="text-xs font-semibold uppercase tracking-wider text-forest">
-                {event.ticketUrl
+                {effectiveTicketUrl
                   ? `Official Tickets • ${event.ticketPartner || 'Khalti'}`
                   : 'Titleholders & Recognition'}
               </span>
 
-              {event.ticketUrl && (
+              {effectiveTicketUrl && (
                 <div className="mt-4 border-b border-line pb-5">
-                  <ConcertCountdown className="bg-white" />
+                  <ConcertCountdown
+                    targetDate={effectiveDateIso}
+                    className="bg-white"
+                  />
                 </div>
               )}
 
-              {!event.ticketUrl && event.prizes && (
+              {!effectiveTicketUrl && event.prizes && (
                 <div className="mt-4 grid grid-cols-2 gap-2.5 border-b border-line pb-5">
                   {event.prizes.map((p) => (
                     <div
@@ -213,9 +248,9 @@ export default async function EventDetailPage({ params }: Props) {
               </div>
 
               <div className="mt-6">
-                {event.ticketUrl ? (
+                {effectiveTicketUrl ? (
                   <a
-                    href={event.ticketUrl}
+                    href={effectiveTicketUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="btn btn-primary w-full"
@@ -236,18 +271,14 @@ export default async function EventDetailPage({ params }: Props) {
             <EventShareAndCalendar
               title={
                 isConcert
-                  ? 'Eastern Echoes — Atif Aslam Live in Nepal'
-                  : event.title
+                  ? `${effectiveTitle} — Atif Aslam Live in Nepal`
+                  : effectiveTitle
               }
-              startDateIso={
-                isConcert ? '2026-12-19T18:00:00+05:45' : undefined
-              }
-              endDateIso={
-                isConcert ? '2026-12-19T23:00:00+05:45' : undefined
-              }
-              location={event.location}
+              startDateIso={effectiveDateIso}
+              endDateIso={effectiveEndIso}
+              location={effectiveVenue}
               description={event.summary}
-              ticketUrl={event.ticketUrl}
+              ticketUrl={effectiveTicketUrl}
             />
           </Reveal>
         </div>
@@ -295,7 +326,7 @@ export default async function EventDetailPage({ params }: Props) {
             </h2>
             <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted sm:text-base">
               Every edition combines spatial planning, lighting and sound
-              engineering, and broadcast management from our Biratnagar team.
+              engineering, and broadcast management from our {settings.city} team.
             </p>
 
             <ul className="mt-6 divide-y divide-line border-y border-line">
@@ -325,7 +356,7 @@ export default async function EventDetailPage({ params }: Props) {
 
               <div className="mt-6 flex flex-wrap gap-3">
                 <a
-                  href="https://www.youtube.com/@JayMediaManagementPvtLtd"
+                  href={settings.youtube || siteConfig.social.youtube}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-primary"
@@ -365,11 +396,11 @@ export default async function EventDetailPage({ params }: Props) {
       <CtaBand />
 
       {/* Sticky Mobile Ticket Bar */}
-      {event.ticketUrl && (
+      {effectiveTicketUrl && (
         <EventStickyTicketBar
-          title={isConcert ? 'Eastern Echoes • Atif Aslam Live' : event.title}
-          dateLabel={event.seasonOrYear}
-          ticketUrl={event.ticketUrl}
+          title={isConcert ? `${effectiveTitle} • Atif Aslam Live` : effectiveTitle}
+          dateLabel={effectiveSeasonOrYear}
+          ticketUrl={effectiveTicketUrl}
           ticketPartner={event.ticketPartner}
         />
       )}
