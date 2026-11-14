@@ -48,6 +48,12 @@ export const DEFAULT_SETTINGS: SettingsDocument = {
   concertDateIso: '2026-12-19T18:00:00+05:45',
   concertVenue: 'Itahari Stadium (Rangasala), Sunsari',
   concertTicketUrl: 'https://events.khalti.com/events/ET26BJD3F93W',
+  announcementEnabled: true,
+  announcementTitle: 'Atif Aslam Live in Nepal',
+  announcementSubtitle: 'Saturday, Dec 19, 2026 at Itahari Stadium',
+  announcementNote: 'Official Digital Tickets on Khalti',
+  announcementCtaLabel: 'Book Now',
+  announcementCtaUrl: 'https://events.khalti.com/events/ET26BJD3F93W',
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 

@@ -233,6 +233,16 @@ export const settingsDocumentSchema = z.object({
   concertTicketUrl: z
     .string()
     .default('https://events.khalti.com/events/ET26BJD3F93W'),
+  announcementEnabled: z.boolean().default(true),
+  announcementTitle: z.string().default('Atif Aslam Live in Nepal'),
+  announcementSubtitle: z
+    .string()
+    .default('Saturday, Dec 19, 2026 at Itahari Stadium'),
+  announcementNote: z.string().default('Official Digital Tickets on Khalti'),
+  announcementCtaLabel: z.string().default('Book Now'),
+  announcementCtaUrl: z
+    .string()
+    .default('https://events.khalti.com/events/ET26BJD3F93W'),
   updatedAt: z.string().optional(),
 });
 
