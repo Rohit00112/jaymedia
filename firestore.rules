@@ -73,6 +73,41 @@ service cloud.firestore {
       allow create, update, delete: if isSignedIn();
     }
 
+    // 9. Event Ticket Types (`/ticketTypes/{ticketTypeId}`)
+    // Managed strictly server-side via Firebase Admin SDK to prevent client price/stock tampering
+    match /ticketTypes/{ticketTypeId} {
+      allow read: if resource.data.status == 'active' || isSignedIn();
+      allow write: if false;
+    }
+
+    // 10. Event Ticket Bookings (`/bookings/{bookingId}`)
+    // Strictly server-mediated via Next.js Route Handlers + Firebase Admin SDK
+    match /bookings/{bookingId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // 11. Payments (`/payments/{paymentId}`)
+    // Managed strictly server-side via Firebase Admin SDK
+    match /payments/{paymentId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // 12. Issued Concert Tickets (`/tickets/{ticketId}`)
+    // Generated strictly server-side after verified payment
+    match /tickets/{ticketId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // 13. Uniqueness Locks (`/bookingLocks/{lockId}`)
+    // Enforces 1 ticket per mobile number and 1 ticket per email address atomically
+    match /bookingLocks/{lockId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

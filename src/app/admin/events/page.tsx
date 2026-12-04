@@ -250,9 +250,17 @@ export default function AdminEventsPage() {
                         {event.location}
                       </td>
                       <td className="px-5 py-4">
-                        {event.ticketUrl ? (
+                        {event.slug === 'atif-aslam-live-in-nepal' ? (
+                          <Link
+                            href="/admin/bookings"
+                            className="inline-flex items-center gap-1 rounded-full bg-forest-soft px-2.5 py-0.5 text-[11px] font-semibold text-forest transition-colors hover:bg-forest hover:text-white"
+                          >
+                            <span>View Booking Details</span>
+                            <ArrowUpRight className="h-3 w-3" />
+                          </Link>
+                        ) : event.ticketUrl ? (
                           <span className="inline-flex items-center rounded-full bg-forest-soft px-2.5 py-0.5 text-[11px] font-medium text-forest">
-                            Ticketing ({event.ticketPartner || 'Khalti'})
+                            Ticketing ({event.ticketPartner || 'Official'})
                           </span>
                         ) : (
                           <span className="inline-flex items-center rounded-full bg-paper-deep px-2.5 py-0.5 text-[11px] font-medium text-muted">

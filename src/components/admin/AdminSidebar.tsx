@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -14,6 +15,7 @@ import {
   ExternalLink,
   LogOut,
   Video,
+  Ticket,
 } from 'lucide-react';
 import { useAuth } from '@/lib/firebase/auth-context';
 import { siteConfig } from '@/config/site';
@@ -21,6 +23,7 @@ import { cn } from '@/lib/utils';
 
 const ADMIN_NAV = [
   { label: 'Overview', href: '/admin', icon: LayoutDashboard },
+  { label: 'Booking Details', href: '/admin/bookings', icon: Ticket },
   { label: 'Events & Pageants', href: '/admin/events', icon: Calendar },
   { label: 'Client Inquiries', href: '/admin/inquiries', icon: Inbox },
   { label: 'YouTube & Videos', href: '/admin/videos', icon: Video },
@@ -33,6 +36,31 @@ const ADMIN_NAV = [
 export default function AdminSidebar() {
   const pathname = usePathname();
   const { user, logout } = useAuth();
+  const [bookingCount, setBookingCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      if (!user) return;
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch('/api/admin/ticketing/bookings', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (active && Array.isArray(json?.bookings)) {
+          setBookingCount(json.bookings.length);
+        }
+      } catch {
+        // Ignore badge fetch failure
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [user, pathname]);
 
   return (
     <aside className="flex w-full shrink-0 flex-col border-b border-line bg-white lg:min-h-screen lg:w-64 lg:border-b-0 lg:border-r">
@@ -79,19 +107,35 @@ export default function AdminSidebar() {
               href={item.href}
               aria-current={isActive ? 'page' : undefined}
               className={cn(
-                'flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2.5 text-xs font-medium transition-all duration-150',
+                'flex shrink-0 items-center justify-between gap-2.5 whitespace-nowrap rounded-lg px-3 py-2.5 text-xs font-medium transition-all duration-150',
                 isActive
                   ? 'bg-forest text-white shadow-2xs'
                   : 'text-muted hover:bg-paper-deep hover:text-ink'
               )}
             >
-              <Icon
-                className={cn(
-                  'h-4 w-4 shrink-0',
-                  isActive ? 'text-white' : 'text-muted'
+              <span className="flex items-center gap-2.5">
+                <Icon
+                  className={cn(
+                    'h-4 w-4 shrink-0',
+                    isActive ? 'text-white' : 'text-muted'
+                  )}
+                />
+                <span>{item.label}</span>
+              </span>
+              {item.href === '/admin/bookings' &&
+                bookingCount !== null &&
+                bookingCount > 0 && (
+                  <span
+                    className={cn(
+                      'rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold',
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : 'bg-forest-soft text-forest'
+                    )}
+                  >
+                    {bookingCount}
+                  </span>
                 )}
-              />
-              <span>{item.label}</span>
             </Link>
           );
         })}
