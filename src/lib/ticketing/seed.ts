@@ -33,9 +33,7 @@ export const SEEDED_CONCERT_EVENT: ConcertEventDocument = {
     'Strictly 1 ticket per mobile number & email for fair fan access',
   ],
   termsAndConditions: [
-    'Strictly 1 General ticket is permitted per unique Nepal mobile number (+977) and per unique email address.',
     'After completing QR payment and clicking Continue, our JAY MEDIA verification team will contact you and deliver your official e-ticket via email.',
-    'Attendees must present their official JAY MEDIA e-ticket along with a valid government-issued photo ID matching the booking details at Itahari Stadium.',
     'Tickets are non-refundable and non-transferable except in the event of official concert cancellation by JAY MEDIA.',
     'Stadium gates open at 3:30 PM NPT on Saturday, December 19, 2026; attendees are advised to arrive early for smooth security and QR verification.',
     'Outside food, beverages, glass bottles, laser pointers, professional recording rigs, weapons, and prohibited substances are strictly forbidden inside Itahari Stadium.',

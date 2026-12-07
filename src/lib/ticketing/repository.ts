@@ -178,6 +178,11 @@ export function toPublicTicketAvailability(
   };
 }
 
+const REMOVED_LEGACY_TERMS = new Set([
+  'Strictly 1 General ticket is permitted per unique Nepal mobile number (+977) and per unique email address.',
+  'Attendees must present their official JAY MEDIA e-ticket along with a valid government-issued photo ID matching the booking details at Itahari Stadium.',
+]);
+
 /**
  * The `events/{eventId}` document is shared with the existing portfolio site, which
  * already uses a `highlights` field. Booking highlights are stored under
@@ -221,12 +226,28 @@ async function ensureFirestoreTicketingSeeded(): Promise<void> {
     );
   } else {
     const existingData = eventSnap.data() || {};
+    const existingTerms = Array.isArray(existingData.termsAndConditions)
+      ? existingData.termsAndConditions.map(String)
+      : [];
+    const hasLegacyTerms = existingTerms.some((t) =>
+      REMOVED_LEGACY_TERMS.has(t)
+    );
+
     if (!existingData.eventId || !existingData.eventName) {
       await eventRef.set(
         {
           ...toFirestoreEventPayload(SEEDED_CONCERT_EVENT),
           slug: existingData.slug || DEFAULT_CONCERT_EVENT_ID,
           title: existingData.title || portfolioAtif?.title || 'Eastern Echoes',
+        },
+        { merge: true }
+      );
+    } else if (hasLegacyTerms) {
+      await eventRef.set(
+        {
+          termsAndConditions: existingTerms.filter(
+            (t) => !REMOVED_LEGACY_TERMS.has(t)
+          ),
         },
         { merge: true }
       );
@@ -282,7 +303,9 @@ function mapRawToConcertEvent(
         ? raw.status
         : 'published',
     termsAndConditions: Array.isArray(raw.termsAndConditions)
-      ? raw.termsAndConditions.map(String)
+      ? raw.termsAndConditions
+          .map(String)
+          .filter((t) => !REMOVED_LEGACY_TERMS.has(t))
       : [...SEEDED_CONCERT_EVENT.termsAndConditions],
     highlights: Array.isArray(raw.bookingHighlights)
       ? raw.bookingHighlights.map(String)
@@ -546,7 +569,7 @@ export async function createPendingBooking(
   const normalizedPhone = normalizeNepalMobileE164(input.mobileNumber);
   if (!normalizedPhone) {
     throw new TicketingError(
-      'Please enter a valid 10-digit Nepal mobile number (+977 98XXXXXXXX or 97XXXXXXXX).',
+      'Please enter a valid 10-digit mobile number.',
       400,
       'INVALID_PHONE',
       'mobileNumber'

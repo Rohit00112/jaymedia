@@ -212,7 +212,7 @@ export default function CustomerDetails({
                     type="tel"
                     inputMode="numeric"
                     autoComplete="tel-national"
-                    placeholder="98XXXXXXXX"
+                    placeholder="980XXXXXXX"
                     aria-invalid={Boolean(errors.mobileNumber)}
                     aria-describedby={
                       errors.mobileNumber ? 'booking-mobile-err' : undefined
@@ -226,17 +226,12 @@ export default function CustomerDetails({
                     )}
                   />
                 </div>
-                {errors.mobileNumber ? (
+                {errors.mobileNumber && (
                   <p
                     id="booking-mobile-err"
                     className="mt-1.5 text-left text-xs font-medium text-rose-600"
                   >
                     {errors.mobileNumber.message}
-                  </p>
-                ) : (
-                  <p className="mt-1 text-left text-[11px] text-slate-500">
-                    10-digit Nepal mobile number (1 ticket allowed per mobile
-                    number).
                   </p>
                 )}
               </div>
