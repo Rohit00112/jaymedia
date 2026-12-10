@@ -14,7 +14,7 @@ interface Props {
   params: Promise<{ slug: string }>;
 }
 
-export const instant = false;
+export const revalidate = 60;
 
 export async function generateStaticParams() {
   return TEAM_PROFILES.map((person) => ({

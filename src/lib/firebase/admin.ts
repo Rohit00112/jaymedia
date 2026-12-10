@@ -1,93 +1,74 @@
-import { initializeApp, getApps, cert, type App } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
-import { getAuth } from 'firebase-admin/auth';
-import { getStorage } from 'firebase-admin/storage';
+import {
+  RestAuth,
+  RestFirestore,
+  RestStorage,
+  resolveFirebaseCredentials,
+  type FirebaseServiceAccountCredentials,
+  type RestAdminApp,
+} from './rest-admin';
 
-let adminApp: App | undefined;
+let adminApp: RestAdminApp | undefined;
+let firestoreInstance: RestFirestore | undefined;
+let authInstance: RestAuth | undefined;
+let storageInstance: RestStorage | undefined;
 
-function cleanPrivateKey(key?: string): string | undefined {
-  if (!key) return undefined;
-  let cleaned = key.trim();
-  // Strip outer quotes if pasted with quotes into Vercel/Netlify dashboard
-  if (
-    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
-    (cleaned.startsWith("'") && cleaned.endsWith("'"))
-  ) {
-    cleaned = cleaned.slice(1, -1);
-  }
-  return cleaned
-    .replace(/\\n/g, '\n')
-    .replace(/\r/g, '')
-    .trim();
+function resolveAdminCredentials(): FirebaseServiceAccountCredentials | undefined {
+  return resolveFirebaseCredentials({ allowPublicProjectIdFallback: false });
 }
 
-export function getAdminApp(): App | undefined {
-  if (!adminApp) {
-    const apps = getApps();
-    if (apps.length > 0) {
-      adminApp = apps[0];
-    } else {
-      const projectId = process.env.FIREBASE_PROJECT_ID;
-      const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-      const privateKey = cleanPrivateKey(process.env.FIREBASE_PRIVATE_KEY);
-
-      if (!projectId || !clientEmail || !privateKey) {
-        return undefined;
-      }
-
-      try {
-        adminApp = initializeApp({
-          credential: cert({
-            projectId,
-            clientEmail,
-            privateKey,
-          }),
-          storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
-        });
-      } catch (err) {
-        console.error('[Firebase Admin Init Error]:', err);
-        return undefined;
-      }
-    }
+export function getAdminApp(): RestAdminApp | undefined {
+  const credentials = resolveAdminCredentials();
+  if (!credentials) {
+    return undefined;
   }
+
+  if (
+    !adminApp ||
+    adminApp.credentials.projectId !== credentials.projectId ||
+    adminApp.credentials.clientEmail !== credentials.clientEmail
+  ) {
+    adminApp = { credentials };
+    firestoreInstance = undefined;
+    authInstance = undefined;
+    storageInstance = undefined;
+  }
+
   return adminApp;
 }
 
 export function isFirebaseAdminConfigured(): boolean {
-  if (
-    !process.env.FIREBASE_PROJECT_ID ||
-    !process.env.FIREBASE_CLIENT_EMAIL ||
-    !process.env.FIREBASE_PRIVATE_KEY
-  ) {
-    return false;
-  }
-  try {
-    return Boolean(getAdminApp());
-  } catch {
-    return false;
-  }
+  return Boolean(resolveAdminCredentials());
 }
 
-export function getAdminFirestore() {
+export function getAdminFirestore(): RestFirestore {
   const app = getAdminApp();
   if (!app) {
     throw new Error('Firebase Admin App not available');
   }
-  return getFirestore(app);
+  if (!firestoreInstance) {
+    firestoreInstance = new RestFirestore(app.credentials);
+  }
+  return firestoreInstance;
 }
 
-export function getAdminAuth() {
+export function getAdminAuth(): RestAuth {
   const app = getAdminApp();
   if (!app) {
     throw new Error('Firebase Admin App not available');
   }
-  return getAuth(app);
+  if (!authInstance) {
+    authInstance = new RestAuth(app.credentials.projectId);
+  }
+  return authInstance;
 }
 
-export function getAdminStorage() {
+export function getAdminStorage(): RestStorage {
   const app = getAdminApp();
   if (!app) {
     throw new Error('Firebase Admin App not available');
   }
-  return getStorage(app);
+  if (!storageInstance) {
+    storageInstance = new RestStorage(app.credentials);
+  }
+  return storageInstance;
 }

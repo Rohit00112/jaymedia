@@ -1,97 +1,78 @@
-import { initializeApp, getApps, cert, type App } from 'firebase-admin/app';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
-import { getAuth, type Auth } from 'firebase-admin/auth';
-import { getStorage, type Storage } from 'firebase-admin/storage';
+import {
+  RestAuth,
+  RestFirestore,
+  RestStorage,
+  resolveFirebaseCredentials,
+  type FirebaseServiceAccountCredentials,
+  type RestAdminApp,
+} from './firebase/rest-admin';
 
-let resolvedAdminApp: App | undefined;
+let resolvedAdminApp: RestAdminApp | undefined;
+let firestoreInstance: RestFirestore | undefined;
+let authInstance: RestAuth | undefined;
+let storageInstance: RestStorage | undefined;
 
-function normalizePrivateKey(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  let cleaned = raw.trim();
+function resolveTicketingCredentials():
+  | FirebaseServiceAccountCredentials
+  | undefined {
+  return resolveFirebaseCredentials({ allowPublicProjectIdFallback: true });
+}
+
+export function getTicketingAdminApp(): RestAdminApp | undefined {
+  const credentials = resolveTicketingCredentials();
+  if (!credentials) {
+    return undefined;
+  }
+
   if (
-    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
-    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    !resolvedAdminApp ||
+    resolvedAdminApp.credentials.projectId !== credentials.projectId ||
+    resolvedAdminApp.credentials.clientEmail !== credentials.clientEmail
   ) {
-    cleaned = cleaned.slice(1, -1);
-  }
-  return cleaned.replace(/\\n/g, '\n').replace(/\r/g, '').trim();
-}
-
-function resolveProjectId(): string | undefined {
-  return (
-    process.env.FIREBASE_PROJECT_ID?.trim() ||
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() ||
-    undefined
-  );
-}
-
-export function getTicketingAdminApp(): App | undefined {
-  if (resolvedAdminApp) {
-    return resolvedAdminApp;
+    resolvedAdminApp = { credentials };
+    firestoreInstance = undefined;
+    authInstance = undefined;
+    storageInstance = undefined;
   }
 
-  const existing = getApps();
-  if (existing.length > 0) {
-    resolvedAdminApp = existing[0];
-    return resolvedAdminApp;
-  }
-
-  const projectId = resolveProjectId();
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = normalizePrivateKey(process.env.FIREBASE_PRIVATE_KEY);
-
-  if (!projectId || !clientEmail || !privateKey) {
-    return undefined;
-  }
-
-  try {
-    resolvedAdminApp = initializeApp({
-      credential: cert({
-        projectId,
-        clientEmail,
-        privateKey,
-      }),
-      storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim(),
-    });
-    return resolvedAdminApp;
-  } catch (err) {
-    console.error('[Ticketing Firebase Admin Init Error]:', err);
-    return undefined;
-  }
+  return resolvedAdminApp;
 }
 
 export function isTicketingAdminConfigured(): boolean {
-  const projectId = resolveProjectId();
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = normalizePrivateKey(process.env.FIREBASE_PRIVATE_KEY);
-  if (!projectId || !clientEmail || !privateKey) {
-    return false;
-  }
-  return Boolean(getTicketingAdminApp());
+  return Boolean(resolveTicketingCredentials());
 }
 
-export function getTicketingFirestore(): Firestore {
+export function getTicketingFirestore(): RestFirestore {
   const app = getTicketingAdminApp();
   if (!app) {
     throw new Error(
       'Firebase Admin SDK is not configured. Provide NEXT_PUBLIC_FIREBASE_PROJECT_ID (or FIREBASE_PROJECT_ID), FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY.'
     );
   }
-  return getFirestore(app);
+  if (!firestoreInstance) {
+    firestoreInstance = new RestFirestore(app.credentials);
+  }
+  return firestoreInstance;
 }
 
-export function getTicketingAuth(): Auth {
+export function getTicketingAuth(): RestAuth {
   const app = getTicketingAdminApp();
   if (!app) {
     throw new Error('Firebase Admin SDK is not configured.');
   }
-  return getAuth(app);
+  if (!authInstance) {
+    authInstance = new RestAuth(app.credentials.projectId);
+  }
+  return authInstance;
 }
 
-export function getTicketingStorage(): Storage {
+export function getTicketingStorage(): RestStorage {
   const app = getTicketingAdminApp();
   if (!app) {
     throw new Error('Firebase Admin SDK is not configured.');
   }
-  return getStorage(app);
+  if (!storageInstance) {
+    storageInstance = new RestStorage(app.credentials);
+  }
+  return storageInstance;
 }

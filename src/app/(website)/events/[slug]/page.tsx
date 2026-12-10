@@ -25,7 +25,7 @@ interface Props {
   params: Promise<{ slug: string }>;
 }
 
-export const instant = false;
+export const revalidate = 60;
 
 export async function generateStaticParams() {
   return EVENTS_DATA.map((event) => ({

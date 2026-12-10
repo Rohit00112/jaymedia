@@ -9,7 +9,7 @@ import AnimeStaggerContainer from '@/components/motion/AnimeStaggerContainer';
 import { generatePageMetadata, generateBreadcrumbSchema } from '@/lib/seo';
 import { listTeamRepo } from '@/lib/backend/repository';
 
-export const instant = false;
+export const revalidate = 60;
 
 export const metadata: Metadata = generatePageMetadata({
   title: 'Our Leadership Team | Jay Media Management',

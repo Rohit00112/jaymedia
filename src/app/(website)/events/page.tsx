@@ -11,7 +11,7 @@ import { generatePageMetadata, generateBreadcrumbSchema } from '@/lib/seo';
 import { EVENTS_DATA } from '@/config/events-data';
 import { listEventsRepo } from '@/lib/backend/repository';
 
-export const instant = false;
+export const revalidate = 60;
 
 export const metadata: Metadata = generatePageMetadata({
   title: 'Events & Productions Portfolio | Jay Media Management',

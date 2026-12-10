@@ -7,7 +7,7 @@ import { SEEDED_CONCERT_EVENT } from '@/lib/ticketing/seed';
 import { siteConfig } from '@/config/site';
 import EventsBookingFlow from './components/EventsBookingFlow';
 
-export const instant = false;
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title:

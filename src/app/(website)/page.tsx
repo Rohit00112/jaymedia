@@ -12,7 +12,7 @@ import {
 import { generatePageMetadata } from '@/lib/seo';
 import { getSettingsRepo, listVideosRepo } from '@/lib/backend/repository';
 
-export const instant = false;
+export const revalidate = 60;
 
 export const metadata = generatePageMetadata({
   title:

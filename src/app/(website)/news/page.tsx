@@ -11,7 +11,7 @@ import { NEWS_DATA } from '@/config/news-data';
 import { listNewsRepo } from '@/lib/backend/repository';
 import { formatDate } from '@/lib/utils';
 
-export const instant = false;
+export const revalidate = 60;
 
 export const metadata: Metadata = generatePageMetadata({
   title: 'News & Press Releases | Jay Media Management',

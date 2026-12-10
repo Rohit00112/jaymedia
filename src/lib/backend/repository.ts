@@ -1,4 +1,4 @@
-import { cacheLife, cacheTag, revalidatePath, revalidateTag } from 'next/cache';
+import { revalidatePath, revalidateTag } from 'next/cache';
 import { EVENTS_DATA, type EventDetailData } from '@/config/events-data';
 import { NEWS_DATA } from '@/config/news-data';
 import { TEAM_PROFILES } from '@/config/team-data';
@@ -238,10 +238,6 @@ export async function ensureFirestoreSeeded(): Promise<void> {
 export async function listEventsRepo(options?: {
   includeDrafts?: boolean;
 }): Promise<EventDetailData[]> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('events');
-
   await ensureFirestoreSeeded();
   const registry = getEventsRegistry();
 
@@ -277,10 +273,6 @@ export async function listEventsRepo(options?: {
 export async function getEventRepo(
   slug: string
 ): Promise<EventDetailData | undefined> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('events');
-
   await ensureFirestoreSeeded();
   const registry = getEventsRegistry();
 
@@ -346,10 +338,6 @@ export async function listRegistrationsRepo(options?: {
   eventSlug?: string;
   status?: string;
 }): Promise<RegistrationDocument[]> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('registrations');
-
   await ensureFirestoreSeeded();
   const mem = getMemoryRegistrations();
 
@@ -386,10 +374,6 @@ export async function listRegistrationsRepo(options?: {
 export async function getRegistrationRepo(
   userCode: string
 ): Promise<RegistrationDocument | undefined> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('registrations');
-
   await ensureFirestoreSeeded();
   const normalized = userCode.trim().toUpperCase();
   const mem = getMemoryRegistrations();
@@ -458,10 +442,6 @@ export async function deleteRegistrationRepo(userCode: string): Promise<boolean>
 export async function listInquiriesRepo(options?: {
   status?: string;
 }): Promise<InquiryDocument[]> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('inquiries');
-
   await ensureFirestoreSeeded();
   const mem = getMemoryInquiries();
 
@@ -552,10 +532,6 @@ export async function deleteInquiryRepo(id: string): Promise<boolean> {
 export async function listNewsRepo(options?: {
   includeDrafts?: boolean;
 }): Promise<NewsDocument[]> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('news');
-
   await ensureFirestoreSeeded();
   const mem = getMemoryNews();
 
@@ -588,10 +564,6 @@ export async function listNewsRepo(options?: {
 export async function getNewsRepo(
   slug: string
 ): Promise<NewsDocument | undefined> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('news');
-
   const all = await listNewsRepo({ includeDrafts: true });
   return all.find((n) => n.slug === slug);
 }
@@ -629,10 +601,6 @@ export async function deleteNewsRepo(slug: string): Promise<boolean> {
 // 5. TEAM REPOSITORY
 // ============================================================================
 export async function listTeamRepo(): Promise<TeamDocument[]> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('team');
-
   await ensureFirestoreSeeded();
   const mem = getMemoryTeam();
 
@@ -691,10 +659,6 @@ export async function listTeamRepo(): Promise<TeamDocument[]> {
 export async function getTeamMemberRepo(
   slug: string
 ): Promise<TeamDocument | undefined> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('team');
-
   const normalized = slug === 'jay-raj-roy' ? 'jayrajroy' : slug;
   const all = await listTeamRepo();
   return all.find((m) => m.slug === normalized);
@@ -750,10 +714,6 @@ export async function deleteTeamMemberRepo(slug: string): Promise<boolean> {
 export async function listGalleryRepo(options?: {
   category?: string;
 }): Promise<GalleryDocument[]> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('gallery');
-
   await ensureFirestoreSeeded();
   const mem = getMemoryGallery();
 
@@ -819,10 +779,6 @@ export async function deleteGalleryPhotoRepo(id: string): Promise<boolean> {
 // 8. SETTINGS REPOSITORY
 // ============================================================================
 export async function getSettingsRepo(): Promise<SettingsDocument> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('settings');
-
   await ensureFirestoreSeeded();
   const mem = getMemorySettings();
 
@@ -876,10 +832,6 @@ export async function updateSettingsRepo(
 export async function listVideosRepo(options?: {
   category?: string;
 }): Promise<VideoDocument[]> {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('videos');
-
   await ensureFirestoreSeeded();
   const mem = getMemoryVideos();
 
@@ -947,10 +899,6 @@ export async function deleteVideoRepo(id: string): Promise<boolean> {
 // 10. ADMIN OVERVIEW AGGREGATOR
 // ============================================================================
 export async function getAdminOverviewRepo() {
-  'use cache';
-  cacheLife('minutes');
-  cacheTag('overview', 'events', 'inquiries', 'news', 'team', 'gallery', 'videos', 'settings');
-
   const [events, inquiries, news, team, gallery, videos] =
     await Promise.all([
       listEventsRepo({ includeDrafts: true }),
