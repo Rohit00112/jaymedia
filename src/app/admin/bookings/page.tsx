@@ -1,31 +1,36 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Download,
+  Edit3,
   ExternalLink,
   Loader2,
   Mail,
   Phone,
   RefreshCw,
+  Save,
   Search,
   Send,
   Ticket,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/lib/firebase/auth-context';
-import type { PublicBookingSummary } from '@/lib/ticketing/types';
+import type { PublicBookingSummary, PublicTicketRecord } from '@/lib/ticketing/types';
 import { formatNepalMobileDisplay, formatNpr } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 
 interface AdminBookingsResponse {
   bookings: PublicBookingSummary[];
+  ticketsByBooking?: Record<string, PublicTicketRecord[]>;
   metrics: {
     totalVerifiedRevenue: number;
     pendingVerificationRevenue: number;
@@ -41,6 +46,7 @@ type StatusFilter =
   | 'all'
   | 'submitted'
   | 'confirmed'
+  | 'scanned'
   | 'pending'
   | 'cancelled_expired';
 
@@ -100,6 +106,9 @@ export default function AdminBookingsPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
+  const [busyTicketId, setBusyTicketId] = useState<string | null>(null);
+  const [expandedBookings, setExpandedBookings] = useState<Record<string, boolean>>({});
+  const [guestNameDrafts, setGuestNameDrafts] = useState<Record<string, string>>({});
   const [actionFeedback, setActionFeedback] = useState<{
     ok: boolean;
     message: string;
@@ -268,6 +277,107 @@ export default function AdminBookingsPage() {
     }
   };
 
+  const handleSaveGuestName = async (ticket: PublicTicketRecord) => {
+    const draft = (guestNameDrafts[ticket.ticketId] ?? '').trim();
+    if (draft.length < 2) {
+      setActionFeedback({
+        ok: false,
+        message: 'Guest name must be at least 2 characters.',
+      });
+      return;
+    }
+
+    setBusyTicketId(ticket.ticketId);
+    setActionFeedback(null);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/admin/ticketing/bookings', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'update_guest_name',
+          ticketId: ticket.ticketId,
+          guestName: draft,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setActionFeedback({
+          ok: false,
+          message: json?.error || 'Failed to update guest name.',
+        });
+        return;
+      }
+      setGuestNameDrafts((prev) => {
+        const next = { ...prev };
+        delete next[ticket.ticketId];
+        return next;
+      });
+      setActionFeedback({
+        ok: true,
+        message: `Updated guest name on ${ticket.ticketId} to "${draft}".`,
+      });
+      await loadBookings();
+    } catch {
+      setActionFeedback({
+        ok: false,
+        message: 'Network error updating guest name.',
+      });
+    } finally {
+      setBusyTicketId(null);
+    }
+  };
+
+  const handleCancelTicket = async (ticket: PublicTicketRecord) => {
+    if (
+      !window.confirm(
+        `Cancel individual QR pass ${ticket.ticketId} (${ticket.guestName})? Other tickets in booking ${ticket.bookingId} remain valid.`
+      )
+    ) {
+      return;
+    }
+
+    setBusyTicketId(ticket.ticketId);
+    setActionFeedback(null);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/admin/ticketing/bookings', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'cancel_ticket',
+          ticketId: ticket.ticketId,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setActionFeedback({
+          ok: false,
+          message: json?.error || 'Failed to cancel individual ticket.',
+        });
+        return;
+      }
+      setActionFeedback({
+        ok: true,
+        message: `Cancelled individual pass ${ticket.ticketId}. Gate scanners will now reject it.`,
+      });
+      await loadBookings();
+    } catch {
+      setActionFeedback({
+        ok: false,
+        message: 'Network error cancelling ticket.',
+      });
+    } finally {
+      setBusyTicketId(null);
+    }
+  };
+
   const filteredBookings = useMemo(() => {
     const list = data?.bookings || [];
     const q = searchTerm.trim().toLowerCase();
@@ -278,6 +388,12 @@ export default function AdminBookingsPage() {
       }
       if (statusFilter === 'confirmed' && b.bookingStatus !== 'confirmed') {
         return false;
+      }
+      if (statusFilter === 'scanned') {
+        const bTickets = data?.ticketsByBooking?.[b.bookingId] ?? [];
+        if (!bTickets.some((t) => t.ticketStatus === 'used')) {
+          return false;
+        }
       }
       if (statusFilter === 'pending' && b.bookingStatus !== 'pending') {
         return false;
@@ -301,7 +417,7 @@ export default function AdminBookingsPage() {
         (b.transactionId || '').toLowerCase().includes(q)
       );
     });
-  }, [data?.bookings, searchTerm, statusFilter]);
+  }, [data?.bookings, data?.ticketsByBooking, searchTerm, statusFilter]);
 
   const handleExportCsv = () => {
     if (filteredBookings.length === 0) return;
@@ -523,6 +639,16 @@ export default function AdminBookingsPage() {
                 })`,
               },
               {
+                id: 'scanned',
+                label: `Scanned (${
+                  data?.bookings.filter((b) =>
+                    (data?.ticketsByBooking?.[b.bookingId] ?? []).some(
+                      (t) => t.ticketStatus === 'used'
+                    )
+                  ).length ?? 0
+                })`,
+              },
+              {
                 id: 'pending',
                 label: `Active Holds (${
                   data?.bookings.filter((b) => b.bookingStatus === 'pending')
@@ -597,6 +723,8 @@ export default function AdminBookingsPage() {
                 {filteredBookings.map((booking) => {
                   const badge = getStatusBadge(booking);
                   const isBusy = busyBookingId === booking.bookingId;
+                  const bookingTickets = data?.ticketsByBooking?.[booking.bookingId] ?? [];
+                  const isExpanded = Boolean(expandedBookings[booking.bookingId]);
                   const canApprove =
                     booking.bookingStatus === 'submitted' ||
                     booking.bookingStatus === 'pending';
@@ -605,10 +733,8 @@ export default function AdminBookingsPage() {
                     booking.bookingStatus === 'pending';
 
                   return (
-                    <tr
-                      key={booking.bookingId}
-                      className="align-top transition-colors hover:bg-paper-deep/35"
-                    >
+                    <Fragment key={booking.bookingId}>
+                      <tr className="align-top transition-colors hover:bg-paper-deep/35">
                       {/* Booking ID & Timestamp */}
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-2">
@@ -727,14 +853,33 @@ export default function AdminBookingsPage() {
 
                       {/* Status Badge */}
                       <td className="px-5 py-4">
-                        <span
-                          className={cn(
-                            'inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold',
-                            badge.className
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span
+                            className={cn(
+                              'inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold',
+                              badge.className
+                            )}
+                          >
+                            {badge.label}
+                          </span>
+                          {bookingTickets.length > 0 && (
+                            <span
+                              className={cn(
+                                'inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold',
+                                bookingTickets.some((t) => t.ticketStatus === 'used')
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  : 'border-slate-200 bg-slate-50 text-slate-600'
+                              )}
+                            >
+                              Scanned{' '}
+                              {
+                                bookingTickets.filter((t) => t.ticketStatus === 'used')
+                                  .length
+                              }
+                              /{bookingTickets.length}
+                            </span>
                           )}
-                        >
-                          {badge.label}
-                        </span>
+                        </div>
                       </td>
 
                       {/* Admin Actions */}
@@ -774,9 +919,178 @@ export default function AdminBookingsPage() {
                               <span>Verified</span>
                             </span>
                           )}
+
+                          {bookingTickets.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedBookings((prev) => ({
+                                  ...prev,
+                                  [booking.bookingId]: !prev[booking.bookingId],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-line bg-paper px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-forest hover:text-forest"
+                            >
+                              <Ticket className="h-3 w-3 text-forest" />
+                              <span>
+                                {bookingTickets.length} Guest{' '}
+                                {bookingTickets.length === 1 ? 'Pass' : 'Passes'}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-3 w-3" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" />
+                              )}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
+
+                    {isExpanded && bookingTickets.length > 0 && (
+                      <tr className="bg-paper-deep/30">
+                        <td colSpan={6} className="px-5 py-4">
+                          <div className="rounded-xl border border-line bg-paper p-3.5">
+                            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-semibold text-ink">
+                                Individual QR Passes for {booking.bookingId} ({bookingTickets.length}{' '}
+                                guests)
+                              </p>
+                              <span className="text-[11px] text-muted">
+                                Valid:{' '}
+                                {bookingTickets.filter((t) => t.ticketStatus === 'valid').length} •
+                                Used:{' '}
+                                {bookingTickets.filter((t) => t.ticketStatus === 'used').length} •
+                                Cancelled:{' '}
+                                {bookingTickets.filter((t) => t.ticketStatus === 'cancelled').length}
+                              </span>
+                            </div>
+
+                            <div className="divide-y divide-line">
+                              {bookingTickets.map((ticket) => {
+                                const isEditing = ticket.ticketId in guestNameDrafts;
+                                const isTicketBusy = busyTicketId === ticket.ticketId;
+
+                                return (
+                                  <div
+                                    key={ticket.ticketId}
+                                    className="flex flex-col justify-between gap-2.5 py-2.5 sm:flex-row sm:items-center"
+                                  >
+                                    <div className="min-w-0 space-y-1">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-mono text-xs font-bold text-ink">
+                                          {ticket.ticketId}
+                                        </span>
+                                        <span className="rounded bg-paper-deep px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+                                          Guest {ticket.guestNumber}/{ticket.totalGuestsInBooking}
+                                        </span>
+                                        <span
+                                          className={cn(
+                                            'rounded-full px-2 py-0.5 text-[10px] font-bold uppercase',
+                                            ticket.ticketStatus === 'valid'
+                                              ? 'bg-emerald-100 text-emerald-800'
+                                              : ticket.ticketStatus === 'used'
+                                              ? 'bg-sky-100 text-sky-800'
+                                              : 'bg-rose-100 text-rose-700'
+                                          )}
+                                        >
+                                          {ticket.ticketStatus}
+                                        </span>
+                                      </div>
+
+                                      {isEditing ? (
+                                        <div className="flex items-center gap-1.5">
+                                          <input
+                                            type="text"
+                                            value={guestNameDrafts[ticket.ticketId] ?? ''}
+                                            onChange={(e) =>
+                                              setGuestNameDrafts((prev) => ({
+                                                ...prev,
+                                                [ticket.ticketId]: e.target.value,
+                                              }))
+                                            }
+                                            className="rounded border border-forest bg-paper px-2 py-1 text-xs text-ink focus:outline-none"
+                                          />
+                                          <button
+                                            type="button"
+                                            disabled={isTicketBusy}
+                                            onClick={() => void handleSaveGuestName(ticket)}
+                                            className="inline-flex items-center gap-1 rounded bg-forest px-2 py-1 text-[11px] font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                                          >
+                                            <Save className="h-3 w-3" />
+                                            Save
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setGuestNameDrafts((prev) => {
+                                                const next = { ...prev };
+                                                delete next[ticket.ticketId];
+                                                return next;
+                                              })
+                                            }
+                                            className="rounded border border-line px-2 py-1 text-[11px] text-muted hover:text-ink"
+                                          >
+                                            Cancel
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                                          <span className="font-medium text-ink">
+                                            {ticket.guestName}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setGuestNameDrafts((prev) => ({
+                                                ...prev,
+                                                [ticket.ticketId]: ticket.guestName,
+                                              }))
+                                            }
+                                            className="inline-flex items-center gap-1 text-[11px] text-forest hover:underline"
+                                          >
+                                            <Edit3 className="h-3 w-3" />
+                                            Edit guest
+                                          </button>
+                                        </div>
+                                      )}
+
+                                      {ticket.ticketStatus === 'used' && ticket.checkedInAt && (
+                                        <p className="text-[11px] text-sky-700">
+                                          Checked in at{' '}
+                                          {formatBookingDateTime(ticket.checkedInAt)} via{' '}
+                                          {ticket.gateName || ticket.gateId || 'Gate'} (
+                                          {ticket.checkedInByName || ticket.checkedInBy})
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    <div className="flex shrink-0 items-center gap-2">
+                                      {ticket.ticketStatus === 'valid' && (
+                                        <button
+                                          type="button"
+                                          disabled={isTicketBusy}
+                                          onClick={() => void handleCancelTicket(ticket)}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                                        >
+                                          {isTicketBusy ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                          ) : (
+                                            <XCircle className="h-3 w-3" />
+                                          )}
+                                          <span>Cancel Pass</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>

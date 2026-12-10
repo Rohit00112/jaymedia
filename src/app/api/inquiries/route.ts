@@ -2,6 +2,11 @@ import { connection, NextResponse } from 'next/server';
 import { inquirySchema } from '@/lib/validations/inquiry';
 import { verifyAdminRequest } from '@/lib/backend/auth';
 import {
+  buildRateLimitHeaders,
+  checkRateLimit,
+  extractClientIp,
+} from '@/lib/security/rateLimit';
+import {
   INQUIRY_STATUS_OPTIONS,
   type InquiryStatusOption,
 } from '@/lib/backend/schemas';
@@ -34,6 +39,23 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const clientIp = extractClientIp(request);
+    const submitLimit = checkRateLimit({
+      bucket: 'inquiry-create',
+      key: clientIp,
+      maxRequests: 6,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!submitLimit.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            'Too many inquiries submitted from your network. Please wait a few minutes and try again.',
+        },
+        { status: 429, headers: buildRateLimitHeaders(submitLimit) }
+      );
+    }
+
     const body = await request.json();
 
     // Honeypot bot protection

@@ -3,6 +3,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { verifyAdminRequest } from '@/lib/backend/auth';
+import { validateImageMagicBytes } from '@/lib/security/sanitize';
 import {
   getAdminStorage,
   isFirebaseAdminConfigured,
@@ -50,9 +51,17 @@ function getStorageBucket() {
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
   try {
+    const auth = await verifyAdminRequest(request);
+    if (!auth.authenticated) {
+      return NextResponse.json(
+        { error: 'Unauthorized. Administrator access required.' },
+        { status: 401 }
+      );
+    }
+
     const officialFiles = await fs.readdir(OFFICIAL_DIR).catch(() => []);
     const official = officialFiles
       .filter(
@@ -184,6 +193,17 @@ export async function POST(request: Request) {
     const destination = `uploads/${fileName}`;
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
+
+    if (!validateImageMagicBytes(buffer, ext)) {
+      return NextResponse.json(
+        {
+          error:
+            'Uploaded file contents do not match a valid image signature (JPEG, PNG, WebP, or AVIF).',
+        },
+        { status: 400 }
+      );
+    }
+
     const contentType = file.type || 'image/jpeg';
 
     // 1. Primary destination: Firebase Cloud Storage

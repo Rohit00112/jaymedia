@@ -150,10 +150,11 @@ export default function PaymentSuccess({ booking }: PaymentSuccessProps) {
               </div>
               <div>
                 <span className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Reserved Pass (Limit 1 per Person)
+                  Reserved Passes (Individual QR Per Guest)
                 </span>
                 <span className="text-base font-bold text-slate-900">
-                  1 &times; {booking.ticketType} Ticket
+                  {booking.quantity} &times; {booking.ticketType} Ticket
+                  {booking.quantity > 1 ? 's' : ''}
                 </span>
               </div>
             </div>

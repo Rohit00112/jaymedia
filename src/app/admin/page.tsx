@@ -18,10 +18,11 @@ import {
   Mail,
   Copy,
   Check,
+  ScanLine,
 } from 'lucide-react';
 import type { EventDetailData } from '@/config/events-data';
 import type { InquiryDocument } from '@/lib/backend/schemas';
-import type { PublicBookingSummary } from '@/lib/ticketing/types';
+import type { GateMonitoringStats, PublicBookingSummary } from '@/lib/ticketing/types';
 import { formatNepalMobileDisplay, formatNpr } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/lib/firebase/auth-context';
@@ -62,6 +63,8 @@ export default function AdminDashboardPage() {
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [bookingsData, setBookingsData] =
     useState<BookingsSummaryResponse | null>(null);
+  const [monitoringStats, setMonitoringStats] =
+    useState<GateMonitoringStats | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -72,9 +75,10 @@ export default function AdminDashboardPage() {
       const headers: HeadersInit = token
         ? { Authorization: `Bearer ${token}` }
         : {};
-      const [overviewRes, bookingsRes] = await Promise.all([
+      const [overviewRes, bookingsRes, monitoringRes] = await Promise.all([
         fetch('/api/admin/overview', { headers, cache: 'no-store' }),
         fetch('/api/admin/ticketing/bookings', { headers, cache: 'no-store' }),
+        fetch('/api/admin/ticketing/monitoring', { headers, cache: 'no-store' }),
       ]);
       if (overviewRes.ok) {
         const json = await overviewRes.json();
@@ -83,6 +87,12 @@ export default function AdminDashboardPage() {
       if (bookingsRes.ok) {
         const bJson = await bookingsRes.json();
         setBookingsData(bJson as BookingsSummaryResponse);
+      }
+      if (monitoringRes.ok) {
+        const mJson = await monitoringRes.json();
+        if (mJson?.stats) {
+          setMonitoringStats(mJson.stats as GateMonitoringStats);
+        }
       }
     } finally {
       setLoading(false);
@@ -97,9 +107,13 @@ export default function AdminDashboardPage() {
         const headers: HeadersInit = token
           ? { Authorization: `Bearer ${token}` }
           : {};
-        const [overviewRes, bookingsRes] = await Promise.all([
+        const [overviewRes, bookingsRes, monitoringRes] = await Promise.all([
           fetch('/api/admin/overview', { headers, cache: 'no-store' }),
           fetch('/api/admin/ticketing/bookings', {
+            headers,
+            cache: 'no-store',
+          }),
+          fetch('/api/admin/ticketing/monitoring', {
             headers,
             cache: 'no-store',
           }),
@@ -111,6 +125,12 @@ export default function AdminDashboardPage() {
         if (bookingsRes.ok) {
           const bJson = await bookingsRes.json();
           if (active) setBookingsData(bJson as BookingsSummaryResponse);
+        }
+        if (monitoringRes.ok) {
+          const mJson = await monitoringRes.json();
+          if (active && mJson?.stats) {
+            setMonitoringStats(mJson.stats as GateMonitoringStats);
+          }
         }
       } finally {
         if (active) setLoading(false);
@@ -178,7 +198,29 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <Link
+          href="/admin/monitoring"
+          className="group rounded-xl border border-emerald-200 bg-emerald-50/45 p-5 transition-all hover:border-emerald-400 hover:shadow-xs"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-emerald-800">
+              Tickets Scanned
+            </span>
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white">
+              <ScanLine className="h-4 w-4" />
+            </span>
+          </div>
+          <p className="mt-4 text-3xl font-semibold text-emerald-900">
+            {monitoringStats ? monitoringStats.totalGuestsCheckedIn : '—'}
+          </p>
+          <p className="mt-1 text-left text-xs text-emerald-800/80">
+            {monitoringStats
+              ? `${monitoringStats.remainingGuests} remaining of ${monitoringStats.totalTicketsIssued}`
+              : 'Loading gate scans...'}
+          </p>
+        </Link>
+
         <Link
           href="/admin/bookings"
           className="group rounded-xl border border-forest/25 bg-forest-soft/35 p-5 transition-all hover:border-forest hover:shadow-xs"

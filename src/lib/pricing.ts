@@ -14,27 +14,29 @@ export interface PriceBreakdown {
   hasDiscount: boolean;
 }
 
+export const ALLOWED_NCELL_MOBILE_REGEX = /^(980|981|982|970|971)\d{7}$/;
+
+function stripNepalCountryPrefix(raw: string): string {
+  const digitsOnly = raw.replace(/\D/g, '');
+  if (digitsOnly.length === 13 && digitsOnly.startsWith('977')) {
+    return digitsOnly.slice(3);
+  }
+  if (digitsOnly.length === 14 && digitsOnly.startsWith('00977')) {
+    return digitsOnly.slice(5);
+  }
+  if (digitsOnly.length === 11 && digitsOnly.startsWith('0')) {
+    return digitsOnly.slice(1);
+  }
+  return digitsOnly;
+}
+
 /**
- * Strips spaces, dashes, and optional +977 / 977 country code to extract the 10-digit Nepal mobile number.
- * Valid Nepal mobile numbers start with 97 or 98 followed by 8 digits (e.g. 9841234567, 9701234567).
+ * Strips spaces, dashes, and optional +977 / 977 country code to extract a valid 10-digit
+ * Ncell mobile number starting with 980, 981, 982, 970, or 971 followed by 7 digits.
  */
 export function extractNepalTenDigitMobile(raw: string): string | null {
-  const digitsOnly = raw.replace(/\D/g, '');
-  let core = digitsOnly;
-
-  if (digitsOnly.length === 13 && digitsOnly.startsWith('977')) {
-    core = digitsOnly.slice(3);
-  } else if (digitsOnly.length === 14 && digitsOnly.startsWith('00977')) {
-    core = digitsOnly.slice(5);
-  } else if (digitsOnly.length === 11 && digitsOnly.startsWith('0')) {
-    core = digitsOnly.slice(1);
-  }
-
-  if (/^(97|98)\d{8}$/.test(core)) {
-    return core;
-  }
-
-  return null;
+  const core = stripNepalCountryPrefix(raw);
+  return ALLOWED_NCELL_MOBILE_REGEX.test(core) ? core : null;
 }
 
 /**
@@ -46,12 +48,14 @@ export function normalizeNepalMobileE164(raw: string): string | null {
 }
 
 /**
- * Formats +97798XXXXXXXX nicely as "+977 98XXXXXXXX"
+ * Formats +9779XXXXXXXXX nicely as "+977 9XXXXXXXXX" for display (supports any stored 10-digit 97/98 record).
  */
 export function formatNepalMobileDisplay(raw: string): string {
-  const tenDigit = extractNepalTenDigitMobile(raw);
-  if (!tenDigit) return raw;
-  return `+977 ${tenDigit}`;
+  const core = stripNepalCountryPrefix(raw);
+  if (/^(97|98)\d{8}$/.test(core)) {
+    return `+977 ${core}`;
+  }
+  return raw;
 }
 
 /**
@@ -122,10 +126,9 @@ export const customerDetailsFormSchema = z.object({
   mobileNumber: z
     .string()
     .trim()
-    .min(1, { message: 'Nepal mobile number is required.' })
+    .min(1, { message: 'Mobile number is required.' })
     .refine((val) => extractNepalTenDigitMobile(val) !== null, {
-      message:
-        'Enter a valid 10-digit Nepal mobile number starting with 98 or 97.',
+      message: 'Please enter a valid 10-digit mobile number.',
     }),
   email: z
     .string()

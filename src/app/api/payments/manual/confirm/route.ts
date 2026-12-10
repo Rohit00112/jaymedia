@@ -6,6 +6,12 @@ import {
   submitManualQrBooking,
   toPublicBookingSummary,
 } from '@/lib/ticketing/repository';
+import {
+  buildRateLimitHeaders,
+  checkRateLimit,
+  extractClientIp,
+} from '@/lib/security/rateLimit';
+import { isValidEntityId } from '@/lib/security/sanitize';
 
 /**
  * POST /api/payments/manual/confirm
@@ -15,19 +21,34 @@ import {
  */
 export async function POST(request: Request) {
   try {
+    const clientIp = extractClientIp(request);
+    const rate = checkRateLimit({
+      bucket: 'manual-confirm',
+      key: clientIp,
+      maxRequests: 12,
+      windowMs: 10 * 60 * 1000,
+    });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: 'Too many confirmation attempts. Please wait a few minutes.' },
+        { status: 429, headers: buildRateLimitHeaders(rate) }
+      );
+    }
+
     const body = await request.json().catch(() => ({}));
     const bookingId =
       typeof body?.bookingId === 'string' ? body.bookingId.trim() : '';
     const accessToken =
-      typeof body?.accessToken === 'string' ? body.accessToken.trim() : '';
+      request.headers.get('x-booking-token')?.trim() ||
+      (typeof body?.accessToken === 'string' ? body.accessToken.trim() : '');
     const paymentRemarks =
       typeof body?.paymentRemarks === 'string'
-        ? body.paymentRemarks.trim()
+        ? body.paymentRemarks.trim().slice(0, 120)
         : undefined;
 
-    if (!bookingId || !accessToken) {
+    if (!bookingId || !isValidEntityId(bookingId) || !accessToken) {
       return NextResponse.json(
-        { error: 'Booking reference and authorization token are required.' },
+        { error: 'Valid booking reference and authorization token are required.' },
         { status: 400 }
       );
     }

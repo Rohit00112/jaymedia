@@ -1,20 +1,48 @@
 import { NextResponse } from 'next/server';
 import {
   getBookingById,
-  getTicketByBookingId,
+  getTicketsByBookingId,
   isAuthorizedForBooking,
 } from '@/lib/ticketing/repository';
-import { sendVerifiedTicketEmail } from '@/lib/email';
+import { sendVerifiedBookingTicketsEmail } from '@/lib/email';
+import {
+  buildRateLimitHeaders,
+  checkRateLimit,
+  extractClientIp,
+} from '@/lib/security/rateLimit';
+import { isValidEntityId } from '@/lib/security/sanitize';
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ bookingId: string }> }
 ) {
   try {
+    const clientIp = extractClientIp(request);
+    const rate = checkRateLimit({
+      bucket: 'ticket-email',
+      key: clientIp,
+      maxRequests: 6,
+      windowMs: 10 * 60 * 1000,
+    });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { sent: false, error: 'Too many ticket email requests. Please wait a few minutes.' },
+        { status: 429, headers: buildRateLimitHeaders(rate) }
+      );
+    }
+
     const { bookingId } = await params;
+    if (!isValidEntityId(bookingId)) {
+      return NextResponse.json(
+        { sent: false, error: 'Invalid booking reference.' },
+        { status: 400 }
+      );
+    }
+
     const body = await request.json().catch(() => ({}));
     const token =
-      typeof body?.accessToken === 'string' ? body.accessToken.trim() : null;
+      request.headers.get('x-booking-token')?.trim() ||
+      (typeof body?.accessToken === 'string' ? body.accessToken.trim() : null);
 
     const booking = await getBookingById(bookingId);
     if (!booking) {
@@ -41,15 +69,15 @@ export async function POST(
       );
     }
 
-    const ticket = await getTicketByBookingId(booking.bookingId);
-    if (!ticket) {
+    const tickets = await getTicketsByBookingId(booking.bookingId);
+    if (tickets.length === 0) {
       return NextResponse.json(
-        { error: 'Verified ticket not found.' },
+        { error: 'Verified tickets not found.' },
         { status: 404 }
       );
     }
 
-    const result = await sendVerifiedTicketEmail(ticket);
+    const result = await sendVerifiedBookingTicketsEmail(tickets);
     return NextResponse.json(result, { status: result.sent ? 200 : 503 });
   } catch (err) {
     console.error('[POST /api/tickets/[bookingId]/email Error]:', err);

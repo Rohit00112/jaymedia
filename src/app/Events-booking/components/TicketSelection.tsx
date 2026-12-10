@@ -5,7 +5,8 @@ import {
   ArrowRight,
   CheckCircle2,
   Info,
-  Lock,
+  Minus,
+  Plus,
   ShieldCheck,
   Sparkles,
   Ticket,
@@ -18,22 +19,27 @@ interface TicketSelectionProps {
   eventName: string;
   venue: string;
   ticket: PublicTicketAvailability;
+  quantity: number;
+  onQuantityChange: (nextQuantity: number) => void;
   onBack: () => void;
   onContinue: () => void;
 }
 
 /**
  * Step 2: Select Ticket
- * Strictly locked to 1 General ticket per mobile number & email address.
+ * Allows choosing 1..maxPerOrder General tickets; each ticket receives an individual QR code.
  * Ticket prices are intentionally NOT displayed at this stage.
  */
 export default function TicketSelection({
   eventName,
   venue,
   ticket,
+  quantity,
+  onQuantityChange,
   onBack,
   onContinue,
 }: TicketSelectionProps) {
+  const maxSelectable = Math.min(ticket.maxPerOrder, ticket.availableQuantity);
   const isSoldOut =
     ticket.status !== 'active' || ticket.availableQuantity <= 0;
 
@@ -46,17 +52,16 @@ export default function TicketSelection({
             <div>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-violet-100">
                 <Ticket className="h-3.5 w-3.5" />
-                Step 2 • Select Ticket Category
+                Step 2 • Select Ticket Category &amp; Quantity
               </span>
               <h2 className="mt-2 text-xl font-bold sm:text-2xl">
-                Select Your Concert Pass
+                Select Your Concert Passes
               </h2>
               <p className="mt-1 text-left text-xs text-violet-100 sm:text-sm">
                 {eventName} &bull; {venue}
               </p>
             </div>
 
-            {/* Live Availability Pill */}
             <div
               className={cn(
                 'inline-flex items-center gap-2 rounded-2xl border px-4 py-2 text-xs font-semibold backdrop-blur-xs',
@@ -80,7 +85,6 @@ export default function TicketSelection({
 
         {/* Body */}
         <div className="space-y-6 p-6 sm:p-8">
-          {/* Selected Category Card */}
           <div
             className={cn(
               'relative rounded-2xl border-2 p-5 transition-all sm:p-6',
@@ -122,21 +126,53 @@ export default function TicketSelection({
                 </p>
               </div>
 
-              {/* Fixed 1-Ticket Box */}
-              <div className="flex shrink-0 flex-col items-start rounded-2xl border border-violet-200 bg-white px-5 py-4 shadow-xs md:items-center">
+              {/* Dynamic Quantity Selector */}
+              <div className="flex shrink-0 flex-col items-start rounded-2xl border border-violet-200 bg-white p-4 shadow-xs md:items-center">
                 <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   Ticket Quantity
                 </span>
-                <div className="mt-2 flex items-center gap-2">
-                  <span
-                    aria-label="1 Ticket Selected"
-                    className="rounded-xl bg-violet-50 px-5 py-1.5 font-mono text-2xl font-extrabold text-violet-700 ring-1 ring-violet-200"
+                <div className="mt-2.5 flex items-center gap-3">
+                  <button
+                    type="button"
+                    aria-label="Decrease ticket quantity"
+                    disabled={isSoldOut || quantity <= 1}
+                    onClick={() => quantity > 1 && onQuantityChange(quantity - 1)}
+                    className={cn(
+                      'flex h-10 w-10 items-center justify-center rounded-xl border transition-all',
+                      isSoldOut || quantity <= 1
+                        ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-300'
+                        : 'border-violet-200 bg-violet-50 text-violet-700 hover:border-violet-500 hover:bg-violet-600 hover:text-white'
+                    )}
                   >
-                    1
+                    <Minus className="h-4 w-4" />
+                  </button>
+
+                  <span
+                    aria-live="polite"
+                    className="min-w-[3rem] text-center font-mono text-2xl font-bold text-slate-900"
+                  >
+                    {quantity}
                   </span>
+
+                  <button
+                    type="button"
+                    aria-label="Increase ticket quantity"
+                    disabled={isSoldOut || quantity >= maxSelectable}
+                    onClick={() =>
+                      quantity < maxSelectable && onQuantityChange(quantity + 1)
+                    }
+                    className={cn(
+                      'flex h-10 w-10 items-center justify-center rounded-xl border transition-all',
+                      isSoldOut || quantity >= maxSelectable
+                        ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-300'
+                        : 'border-violet-200 bg-violet-50 text-violet-700 hover:border-violet-500 hover:bg-violet-600 hover:text-white'
+                    )}
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
                 </div>
-                <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-violet-700">
-                  <Lock className="h-3 w-3" />1 Ticket per Phone &amp; Email
+                <span className="mt-2 text-[11px] text-slate-500">
+                  Up to {ticket.maxPerOrder} individual QR passes
                 </span>
               </div>
             </div>
@@ -160,17 +196,15 @@ export default function TicketSelection({
             </div>
           </div>
 
-          {/* Fair Access Policy Banner */}
           <div className="flex items-start gap-3 rounded-2xl border border-violet-100 bg-violet-50/60 p-4 text-xs leading-relaxed text-slate-700 sm:text-sm">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-violet-600" />
             <p className="text-left">
               <strong className="font-semibold text-violet-950">
-                Fair Fan Access Policy:
+                Individual Guest QR Passes:
               </strong>{' '}
-              One mobile number (+977) and one email address are eligible for{' '}
-              <strong>1 General ticket only</strong>. Enter your attendee
-              details in the next step to reveal JAY MEDIA&apos;s Special Offer
-              discount!
+              Each ticket in your booking generates a separate, single-entry QR
+              code so every guest can enter independently. Enter your attendee
+              details in Step 3 to reveal JAY MEDIA&apos;s Special Offer rate!
             </p>
           </div>
 
@@ -189,7 +223,8 @@ export default function TicketSelection({
               <span className="text-center text-xs font-medium text-slate-500 sm:mr-2">
                 Selected:{' '}
                 <strong className="text-slate-900">
-                  1 &times; {ticket.category} Ticket
+                  {quantity} &times; {ticket.category} Ticket
+                  {quantity > 1 ? 's' : ''}
                 </strong>
               </span>
 
@@ -212,7 +247,7 @@ export default function TicketSelection({
 
           <p className="flex items-center justify-center gap-1.5 text-center text-[11px] text-slate-400">
             <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
-            Verified single-ticket allocation per attendee contact
+            Real-time seat inventory protected by concurrency-safe reservation holds
           </p>
         </div>
       </div>

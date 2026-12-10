@@ -14,7 +14,11 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const slug = searchParams.get('slug')?.trim();
-    const includeDrafts = searchParams.get('all') === '1';
+    const wantsDrafts = searchParams.get('all') === '1';
+    const isAdmin = wantsDrafts || Boolean(slug)
+      ? (await verifyAdminRequest(request)).authenticated
+      : false;
+    const includeDrafts = wantsDrafts && isAdmin;
 
     if (slug) {
       const article = await getNewsRepo(slug);
@@ -27,6 +31,12 @@ export async function GET(request: Request) {
           );
         }
         return NextResponse.json({ article: fallback });
+      }
+      if (article.status === 'draft' && !isAdmin) {
+        return NextResponse.json(
+          { error: `Article "${slug}" not found.` },
+          { status: 404 }
+        );
       }
       return NextResponse.json({ article });
     }

@@ -5,16 +5,41 @@ import {
   isAuthorizedForBooking,
   toPublicBookingSummary,
 } from '@/lib/ticketing/repository';
+import {
+  buildRateLimitHeaders,
+  checkRateLimit,
+  extractClientIp,
+} from '@/lib/security/rateLimit';
+import { isValidEntityId } from '@/lib/security/sanitize';
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ bookingId: string }> }
 ) {
   try {
+    const clientIp = extractClientIp(request);
+    const rate = checkRateLimit({
+      bucket: 'booking-expire',
+      key: clientIp,
+      maxRequests: 20,
+      windowMs: 5 * 60 * 1000,
+    });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: 'Too many booking release requests. Please wait a moment.' },
+        { status: 429, headers: buildRateLimitHeaders(rate) }
+      );
+    }
+
     const { bookingId } = await params;
+    if (!isValidEntityId(bookingId)) {
+      return NextResponse.json({ error: 'Invalid booking reference.' }, { status: 400 });
+    }
+
     const body = await request.json().catch(() => ({}));
     const token =
-      typeof body?.accessToken === 'string' ? body.accessToken.trim() : null;
+      request.headers.get('x-booking-token')?.trim() ||
+      (typeof body?.accessToken === 'string' ? body.accessToken.trim() : null);
     const reason = body?.reason === 'cancelled' ? 'cancelled' : 'expired';
 
     const existing = await getBookingById(bookingId);

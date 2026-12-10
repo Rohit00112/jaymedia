@@ -1,16 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import type { TicketDocument } from '@/lib/ticketing/types';
-import { formatNepalMobileDisplay, formatNpr } from '@/lib/pricing';
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage } from 'pdf-lib';
+import type { IssuedTicketWithToken, TicketDocument } from '@/lib/ticketing/types';
+import { decryptQrTokenFromStorage } from '@/lib/ticketing/qrToken';
 
-/**
- * Ensures text passed to pdf-lib StandardFonts contains only WinAnsi-safe ASCII characters
- * so PDF generation never throws encoding errors on custom punctuation or accented glyphs.
- */
 function toPdfSafeText(input: string): string {
-  return input
+  return String(input ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2013\u2014]/g, '-')
@@ -46,380 +44,914 @@ export async function generateQrCodePngBuffer(
   });
 }
 
-/**
- * Generates a high-resolution, print-ready branded JAY MEDIA PDF Concert Ticket.
- */
-export async function generateConcertTicketPdf(
-  ticket: TicketDocument
-): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle(`JAY MEDIA E-Ticket - ${toPdfSafeText(ticket.ticketId)}`);
-  pdfDoc.setAuthor('JAY MEDIA Management Pvt. Ltd.');
-  pdfDoc.setSubject(toPdfSafeText(ticket.eventName));
+export function resolveRawTokenForTicket(
+  ticket: TicketDocument,
+  overrideToken?: string
+): string {
+  if (overrideToken && overrideToken.trim()) {
+    return overrideToken.trim();
+  }
+  if (ticket.qrTokenEncrypted) {
+    try {
+      return decryptQrTokenFromStorage(ticket.qrTokenEncrypted);
+    } catch {
+      // Fall through
+    }
+  }
+  if (ticket.qrCode) {
+    return ticket.qrCode;
+  }
+  return ticket.ticketId;
+}
 
-  // A4 Portrait (595.28 x 841.89 pt)
-  const page = pdfDoc.addPage([595.28, 841.89]);
-  const { width, height } = page.getSize();
+interface CategoryTheme {
+  pillBg: ReturnType<typeof rgb>;
+  stripe: ReturnType<typeof rgb>;
+  bracket: ReturnType<typeof rgb>;
+  softTint: ReturnType<typeof rgb>;
+}
 
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
+function getCategoryAccentRgb(category: string) {
+  return getCategoryTheme(category).pillBg;
+}
 
-  const qrPngBuffer = await generateQrCodePngBuffer(ticket.qrCode);
-  const qrImage = await pdfDoc.embedPng(qrPngBuffer);
+function getCategoryTheme(category: string): CategoryTheme {
+  const upper = category.toUpperCase();
+  if (upper.includes('PREMIUM')) {
+    return {
+      pillBg: rgb(0.24, 0.2, 0.72),
+      stripe: rgb(0.92, 0.72, 0.22),
+      bracket: rgb(0.31, 0.27, 0.85),
+      softTint: rgb(0.96, 0.96, 1),
+    };
+  }
+  if (upper.includes('VIP')) {
+    return {
+      pillBg: rgb(0.68, 0.34, 0.04),
+      stripe: rgb(0.95, 0.74, 0.22),
+      bracket: rgb(0.76, 0.44, 0.06),
+      softTint: rgb(0.995, 0.975, 0.935),
+    };
+  }
+  if (upper.includes('TABLE')) {
+    return {
+      pillBg: rgb(0.03, 0.42, 0.31),
+      stripe: rgb(0.12, 0.65, 0.46),
+      bracket: rgb(0.04, 0.5, 0.36),
+      softTint: rgb(0.945, 0.988, 0.97),
+    };
+  }
+  return {
+    pillBg: rgb(0.36, 0.14, 0.74),
+    stripe: rgb(0.94, 0.73, 0.24),
+    bracket: rgb(0.42, 0.18, 0.82),
+    softTint: rgb(0.97, 0.958, 0.996),
+  };
+}
 
-  // Page Background Wash
-  page.drawRectangle({
-    x: 0,
-    y: 0,
-    width,
-    height,
-    color: rgb(0.976, 0.972, 0.996),
-  });
+function splitEventTitle(rawEventName: string): {
+  headline: string;
+  subtitle: string;
+} {
+  const clean = toPdfSafeText(rawEventName || 'JAY MEDIA Live Event');
+  const colonIdx = clean.indexOf(':');
+  if (colonIdx > 3 && colonIdx < clean.length - 3) {
+    return {
+      headline: clean.slice(0, colonIdx).trim(),
+      subtitle: clean.slice(colonIdx + 1).trim(),
+    };
+  }
+  if (clean.length > 34) {
+    const breakAt = clean.lastIndexOf(' ', 34);
+    if (breakAt > 12) {
+      return {
+        headline: clean.slice(0, breakAt).trim(),
+        subtitle: clean.slice(breakAt + 1).trim(),
+      };
+    }
+  }
+  return { headline: clean, subtitle: '' };
+}
 
-  // Main Ticket Outer Card
-  const cardX = 36;
-  const cardW = width - 72;
-  const cardTop = height - 36;
-  const cardH = 740;
-  const cardY = cardTop - cardH;
+function splitVenueParts(rawVenue: string): {
+  primary: string;
+  secondary: string;
+} {
+  const clean = toPdfSafeText(rawVenue || 'Itahari Stadium, Nepal');
+  const commaIdx = clean.indexOf(',');
+  if (commaIdx > 2 && commaIdx < clean.length - 2) {
+    return {
+      primary: clean.slice(0, commaIdx).trim(),
+      secondary: clean.slice(commaIdx + 1).trim(),
+    };
+  }
+  return { primary: clean, secondary: 'Nepal' };
+}
 
-  page.drawRectangle({
-    x: cardX,
-    y: cardY,
-    width: cardW,
-    height: cardH,
-    color: rgb(1, 1, 1),
-    borderColor: rgb(0.83, 0.78, 0.96),
-    borderWidth: 1.5,
-  });
+function splitDateDisplay(rawDate: string): {
+  primary: string;
+  secondary: string;
+} {
+  const clean = toPdfSafeText(rawDate || 'Saturday, December 19, 2026');
+  const parenIdx = clean.indexOf('(');
+  if (parenIdx > 4) {
+    return {
+      primary: clean.slice(0, parenIdx).trim(),
+      secondary: clean.slice(parenIdx).trim(),
+    };
+  }
+  return { primary: clean, secondary: '' };
+}
 
-  // Deep Violet Concert Header Band
-  const headerH = 132;
-  const headerY = cardTop - headerH;
-  page.drawRectangle({
-    x: cardX,
-    y: headerY,
-    width: cardW,
-    height: headerH,
-    color: rgb(0.31, 0.14, 0.62),
-  });
+async function loadBrandAssets(pdfDoc: PDFDocument): Promise<{
+  jayLogoImg: PDFImage | null;
+  astraLogoImg: PDFImage | null;
+}> {
+  let jayLogoImg: PDFImage | null = null;
+  let astraLogoImg: PDFImage | null = null;
 
-  // Gold Ceremonial Accent Stripe
-  page.drawRectangle({
-    x: cardX,
-    y: headerY,
-    width: cardW,
-    height: 4,
-    color: rgb(0.96, 0.75, 0.25),
-  });
-
-  // Optional Brand Logo Embed from public/images/official/main-logo.png
-  let textStartX = cardX + 26;
   try {
-    const logoPath = path.join(
+    const jayPath = path.join(
       process.cwd(),
       'public',
       'images',
       'official',
       'main-logo.png'
     );
-    const logoBytes = await fs.readFile(logoPath);
-    const logoImg = await pdfDoc.embedPng(logoBytes);
-    const maxLogoH = 42;
-    const scale = maxLogoH / logoImg.height;
-    const logoW = Math.min(110, logoImg.width * scale);
-    page.drawRectangle({
-      x: cardX + 24,
-      y: cardTop - 68,
-      width: logoW + 14,
-      height: maxLogoH + 10,
-      color: rgb(1, 1, 1),
-    });
-    page.drawImage(logoImg, {
-      x: cardX + 31,
-      y: cardTop - 63,
+    const jayBytes = await fs.readFile(jayPath);
+    jayLogoImg = await pdfDoc.embedPng(jayBytes);
+  } catch {
+    jayLogoImg = null;
+  }
+
+  try {
+    const astraPath = path.join(
+      process.cwd(),
+      'public',
+      'images',
+      'official',
+      'astra-logo.jpg'
+    );
+    const astraBytes = await fs.readFile(astraPath);
+    astraLogoImg = await pdfDoc.embedJpg(astraBytes);
+  } catch {
+    astraLogoImg = null;
+  }
+
+  return { jayLogoImg, astraLogoImg };
+}
+
+async function appendTicketPage(params: {
+  pdfDoc: PDFDocument;
+  ticket: TicketDocument;
+  rawToken: string;
+  fontRegular: PDFFont;
+  fontBold: PDFFont;
+  fontMono: PDFFont;
+  jayLogoImg: PDFImage | null;
+  astraLogoImg: PDFImage | null;
+}) {
+  const {
+    pdfDoc,
+    ticket,
+    rawToken,
+    fontRegular,
+    fontBold,
+    fontMono,
+    jayLogoImg,
+    astraLogoImg,
+  } = params;
+
+  // Compact horizontal concert boarding-pass size (580 x 300 pt, non-A4)
+  const width = 580;
+  const height = 300;
+  const page = pdfDoc.addPage([width, height]);
+
+  const qrPngBuffer = await generateQrCodePngBuffer(rawToken);
+  const qrImage = await pdfDoc.embedPng(qrPngBuffer);
+
+  const catUpper = toPdfSafeText(ticket.ticketCategory || 'GENERAL').toUpperCase();
+  const theme = getCategoryTheme(catUpper);
+  const guestNum = ticket.guestNumber || 1;
+  const stubCode = `${catUpper.slice(0, 16)} #${String(guestNum).padStart(3, '0')}`;
+
+  // Outer studio mat background
+  const outerBg = rgb(0.945, 0.945, 0.975);
+  page.drawRectangle({
+    x: 0,
+    y: 0,
+    width,
+    height,
+    color: outerBg,
+  });
+
+  const cardX = 12;
+  const cardY = 12;
+  const cardW = width - 24; // 556
+  const cardH = height - 24; // 276
+  const cardTop = cardY + cardH; // 288
+  const cardRight = cardX + cardW; // 568
+  const stubX = 392;
+  const stubW = cardRight - stubX; // 176
+  const stubCenterX = stubX + stubW / 2;
+
+  // Soft elevation drop shadow beneath pass
+  page.drawRectangle({
+    x: cardX + 2.5,
+    y: cardY - 2.5,
+    width: cardW,
+    height: cardH,
+    color: rgb(0.84, 0.83, 0.9),
+  });
+
+  // Main Pass Card Surface
+  page.drawRectangle({
+    x: cardX,
+    y: cardY,
+    width: cardW,
+    height: cardH,
+    color: rgb(1, 1, 1),
+    borderColor: rgb(0.81, 0.79, 0.9),
+    borderWidth: 1,
+  });
+
+  const footerH = 28;
+  const footerLineY = cardY + footerH; // 40
+  const headerH = 74;
+  const headerY = cardTop - headerH; // 214
+
+  // Right QR Gate Stub Tinted Background
+  page.drawRectangle({
+    x: stubX,
+    y: footerLineY,
+    width: stubW,
+    height: headerY - footerLineY,
+    color: theme.softTint,
+  });
+
+  // Top Header Band (Deep Midnight Royal Violet + Subtle Acoustic Accent Layers)
+  page.drawRectangle({
+    x: cardX,
+    y: headerY,
+    width: cardW,
+    height: headerH,
+    color: rgb(0.12, 0.06, 0.27),
+  });
+
+  // Subtle decorative spotlight accent inside right header zone
+  page.drawRectangle({
+    x: stubX,
+    y: headerY,
+    width: stubW,
+    height: headerH,
+    color: rgb(0.08, 0.04, 0.2),
+  });
+
+  // Left vertical tier spine accent across main body + header
+  page.drawRectangle({
+    x: cardX,
+    y: cardY,
+    width: 6,
+    height: cardH,
+    color: theme.stripe,
+  });
+
+  // Metallic gold divider strip under header
+  page.drawRectangle({
+    x: cardX + 6,
+    y: headerY,
+    width: cardW - 6,
+    height: 2.5,
+    color: rgb(0.95, 0.74, 0.22),
+  });
+
+  // Transparent Brand Logo Directly on Dark Header (Left)
+  let textStartX = cardX + 18;
+  if (jayLogoImg) {
+    const maxLogoH = 38;
+    const scale = maxLogoH / jayLogoImg.height;
+    const logoW = Math.min(92, jayLogoImg.width * scale);
+    page.drawImage(jayLogoImg, {
+      x: cardX + 18,
+      y: headerY + (headerH - maxLogoH) / 2,
       width: logoW,
       height: maxLogoH,
     });
-    textStartX = cardX + 24 + logoW + 28;
-  } catch {
-    // Fallback cleanly to typography branding if logo asset is unavailable
+    textStartX = cardX + 18 + logoW + 14;
   }
 
-  page.drawText('JAY MEDIA OFFICIAL CONCERT E-TICKET', {
+  // Header Event Details (Full Unclipped Title + Subtitle)
+  page.drawText('JAY MEDIA MANAGEMENT PVT. LTD.  |  OFFICIAL EVENT PASS', {
     x: textStartX,
-    y: cardTop - 36,
+    y: cardTop - 16,
+    size: 7.4,
+    font: fontBold,
+    color: rgb(0.97, 0.8, 0.36),
+  });
+
+  const titleParts = splitEventTitle(ticket.eventName);
+  const headlineSize = titleParts.headline.length > 28 ? 11.5 : 13.2;
+  page.drawText(titleParts.headline.slice(0, 40), {
+    x: textStartX,
+    y: cardTop - 34,
+    size: headlineSize,
+    font: fontBold,
+    color: rgb(1, 1, 1),
+  });
+
+  const artistLine = toPdfSafeText(ticket.artistName || '');
+  const subDisplay = titleParts.subtitle
+    ? `${titleParts.subtitle}${artistLine && !titleParts.headline.toLowerCase().includes(artistLine.toLowerCase()) ? `  •  Featuring ${artistLine}` : ''}`
+    : artistLine
+    ? `Featuring ${artistLine}`
+    : '';
+  if (subDisplay) {
+    page.drawText(subDisplay.slice(0, 52), {
+      x: textStartX,
+      y: cardTop - 48.5,
+      size: 8.8,
+      font: fontBold,
+      color: rgb(0.86, 0.83, 0.99),
+    });
+  }
+
+  page.drawText('LIVE IN CONCERT  •  OFFICIAL ENTRY CREDENTIAL', {
+    x: textStartX,
+    y: cardTop - 62.5,
+    size: 7,
+    font: fontRegular,
+    color: rgb(0.72, 0.69, 0.89),
+  });
+
+  // Right Stub Header (ADMIT ONE + Sequence)
+  const admitText = 'ADMIT ONE';
+  const admitW = fontBold.widthOfTextAtSize(admitText, 8.2);
+  page.drawText(admitText, {
+    x: stubCenterX - admitW / 2,
+    y: cardTop - 22,
+    size: 8.2,
+    font: fontBold,
+    color: rgb(0.97, 0.8, 0.36),
+  });
+
+  const stubSeqLabel = `#${String(guestNum).padStart(4, '0')}`;
+  const stubSeqW = fontMono.widthOfTextAtSize(stubSeqLabel, 13);
+  page.drawText(stubSeqLabel, {
+    x: stubCenterX - stubSeqW / 2,
+    y: cardTop - 42,
+    size: 13,
+    font: fontMono,
+    color: rgb(1, 1, 1),
+  });
+
+  const singleText = 'SINGLE ENTRY ONLY';
+  const singleW = fontBold.widthOfTextAtSize(singleText, 6.6);
+  page.drawText(singleText, {
+    x: stubCenterX - singleW / 2,
+    y: cardTop - 58,
+    size: 6.6,
+    font: fontBold,
+    color: rgb(0.75, 0.72, 0.91),
+  });
+
+  // Main Left Body Content
+  const bodyLeftX = cardX + 20;
+
+  // Tier Pill + Official Tag (exact text-width centered symmetry)
+  const catLabel = catUpper.slice(0, 26);
+  const catTextW = fontBold.widthOfTextAtSize(catLabel, 9.5);
+  const pillW = Math.min(220, Math.max(108, catTextW + 24));
+  const pillY = headerY - 29;
+  page.drawRectangle({
+    x: bodyLeftX,
+    y: pillY,
+    width: pillW,
+    height: 21,
+    color: theme.pillBg,
+  });
+  page.drawRectangle({
+    x: bodyLeftX,
+    y: pillY + 19,
+    width: pillW,
+    height: 2,
+    color: theme.stripe,
+  });
+  page.drawText(catLabel, {
+    x: bodyLeftX + (pillW - catTextW) / 2,
+    y: pillY + 6.5,
     size: 9.5,
     font: fontBold,
-    color: rgb(0.98, 0.84, 0.42),
+    color: rgb(1, 1, 1),
   });
 
-  const safeEventName = toPdfSafeText(ticket.eventName);
-  page.drawText(
-    safeEventName.length > 46
-      ? `${safeEventName.slice(0, 46)}...`
-      : safeEventName,
-    {
-      x: textStartX,
-      y: cardTop - 58,
-      size: 15,
+  const validTagText = 'VALID FOR 1 GUEST';
+  const validTagTextW = fontBold.widthOfTextAtSize(validTagText, 7.2);
+  const validTagW = validTagTextW + 18;
+  const validTagX = bodyLeftX + pillW + 10;
+  if (validTagX + validTagW < stubX - 8) {
+    page.drawRectangle({
+      x: validTagX,
+      y: pillY + 1,
+      width: validTagW,
+      height: 19,
+      color: rgb(0.93, 0.99, 0.96),
+      borderColor: rgb(0.68, 0.89, 0.79),
+      borderWidth: 0.7,
+    });
+    page.drawText(validTagText, {
+      x: validTagX + (validTagW - validTagTextW) / 2,
+      y: pillY + 7,
+      size: 7.2,
       font: fontBold,
-      color: rgb(1, 1, 1),
+      color: rgb(0.03, 0.44, 0.27),
+    });
+  }
+
+  // Guest Pass Holder
+  const guestDisplay = toPdfSafeText(
+    ticket.guestName || ticket.customerName || 'Guest Pass'
+  ).slice(0, 38);
+  page.drawText('GUEST PASS HOLDER', {
+    x: bodyLeftX,
+    y: pillY - 19,
+    size: 7,
+    font: fontBold,
+    color: rgb(0.46, 0.44, 0.56),
+  });
+  page.drawText(guestDisplay, {
+    x: bodyLeftX,
+    y: pillY - 34,
+    size: guestDisplay.length > 28 ? 10.8 : 12.6,
+    font: fontBold,
+    color: rgb(0.08, 0.09, 0.16),
+  });
+
+  // Soft Horizontal Metadata Divider
+  page.drawLine({
+    start: { x: bodyLeftX, y: pillY - 43 },
+    end: { x: stubX - 16, y: pillY - 43 },
+    thickness: 0.6,
+    color: rgb(0.89, 0.88, 0.94),
+  });
+
+  // Structured 2-Column Metadata Row (Date & Gates | Venue)
+  const col2X = bodyLeftX + 186;
+  const dateParts = splitDateDisplay(ticket.eventDateDisplay);
+  const venueParts = splitVenueParts(ticket.venue);
+
+  page.drawText('DATE & SHOW TIME', {
+    x: bodyLeftX,
+    y: pillY - 56,
+    size: 7,
+    font: fontBold,
+    color: rgb(0.46, 0.44, 0.56),
+  });
+  page.drawText(dateParts.primary.slice(0, 28), {
+    x: bodyLeftX,
+    y: pillY - 68.5,
+    size: 8.6,
+    font: fontBold,
+    color: rgb(0.11, 0.12, 0.2),
+  });
+  page.drawText(
+    toPdfSafeText(
+      `${ticket.eventTime || '6:00 PM Onwards'}${dateParts.secondary ? ` ${dateParts.secondary}` : ''}`
+    ).slice(0, 32),
+    {
+      x: bodyLeftX,
+      y: pillY - 79.5,
+      size: 7.5,
+      font: fontRegular,
+      color: rgb(0.38, 0.4, 0.49),
     }
   );
 
-  page.drawText(`Headlining Artist: ${toPdfSafeText(ticket.artistName)}`, {
-    x: textStartX,
-    y: cardTop - 80,
-    size: 11,
+  page.drawText('VENUE', {
+    x: col2X,
+    y: pillY - 56,
+    size: 7,
+    font: fontBold,
+    color: rgb(0.46, 0.44, 0.56),
+  });
+  page.drawText(venueParts.primary.slice(0, 26), {
+    x: col2X,
+    y: pillY - 68.5,
+    size: 8.6,
+    font: fontBold,
+    color: rgb(0.11, 0.12, 0.2),
+  });
+  page.drawText(venueParts.secondary.slice(0, 28), {
+    x: col2X,
+    y: pillY - 79.5,
+    size: 7.5,
     font: fontRegular,
-    color: rgb(0.91, 0.88, 0.99),
+    color: rgb(0.38, 0.4, 0.49),
   });
 
-  page.drawText(
-    `${toPdfSafeText(ticket.venue)}  |  ${toPdfSafeText(
-      ticket.eventDateDisplay
-    )}`,
-    {
-      x: cardX + 26,
-      y: headerY + 16,
-      size: 9.5,
-      font: fontBold,
-      color: rgb(0.95, 0.94, 1),
-    }
-  );
-
-  // Category & Quantity Pill Box (Top Right)
-  const pillW = 128;
-  const pillX = cardX + cardW - pillW - 24;
-  page.drawRectangle({
-    x: pillX,
-    y: headerY + 12,
-    width: pillW,
-    height: 26,
-    color: rgb(0.45, 0.22, 0.82),
-    borderColor: rgb(0.85, 0.78, 1),
-    borderWidth: 1,
+  // Soft Horizontal Metadata Divider 2
+  page.drawLine({
+    start: { x: bodyLeftX, y: pillY - 88 },
+    end: { x: stubX - 16, y: pillY - 88 },
+    thickness: 0.6,
+    color: rgb(0.89, 0.88, 0.94),
   });
-  page.drawText(
-    `${toPdfSafeText(ticket.ticketCategory).toUpperCase()} x ${ticket.quantity}`,
-    {
-      x: pillX + 16,
-      y: headerY + 21,
-      size: 10,
+
+  // Admission Status + Subtle 7px Unique Ticket Number + Entry Rule
+  page.drawCircle({
+    x: bodyLeftX + 3,
+    y: footerLineY + 34,
+    size: 2.6,
+    color: rgb(0.05, 0.6, 0.36),
+  });
+  page.drawText('Single Entry Scan  •  Locks automatically on first gate scan', {
+    x: bodyLeftX + 10,
+    y: footerLineY + 31.5,
+    size: 7.9,
+    font: fontBold,
+    color: rgb(0.04, 0.44, 0.27),
+  });
+
+  const uniqueTicketNo = toPdfSafeText(ticket.ticketId || '').slice(0, 38);
+  if (uniqueTicketNo) {
+    page.drawText(`Ticket No: ${uniqueTicketNo}`, {
+      x: bodyLeftX,
+      y: footerLineY + 19,
+      size: 7,
       font: fontMono,
-      color: rgb(1, 1, 1),
-    }
-  );
+      color: rgb(0.42, 0.44, 0.54),
+    });
+  }
 
-  // Event & Attendee Details Section + Right QR Column
-  const bodyTop = headerY - 28;
-  const leftColX = cardX + 26;
-  const midColX = cardX + 195;
-  const qrBoxSize = 152;
-  const qrBoxX = cardX + cardW - qrBoxSize - 26;
-  const qrBoxY = bodyTop - qrBoxSize - 10;
+  page.drawText('Show this QR at the entry gate. No re-entry after scan.', {
+    x: bodyLeftX,
+    y: footerLineY + 7.5,
+    size: 7.4,
+    font: fontRegular,
+    color: rgb(0.42, 0.44, 0.52),
+  });
 
-  // Draw QR Frame
+  // Right Zone: High-Contrast QR Box with Corner Viewfinder Brackets
+  const scanHeader = 'SCAN AT ENTRY GATE';
+  const scanHeaderW = fontBold.widthOfTextAtSize(scanHeader, 7.2);
+  page.drawText(scanHeader, {
+    x: stubCenterX - scanHeaderW / 2,
+    y: headerY - 16,
+    size: 7.2,
+    font: fontBold,
+    color: rgb(0.24, 0.18, 0.45),
+  });
+
+  const qrSize = 122;
+  const qrPad = 6;
+  const qrBoxW = qrSize + qrPad * 2; // 134
+  const qrBoxH = qrSize + qrPad * 2; // 134
+  const qrBoxX = stubCenterX - qrBoxW / 2;
+  const qrBoxY = footerLineY + 22; // 62 .. 196
+
   page.drawRectangle({
-    x: qrBoxX - 8,
-    y: qrBoxY - 34,
-    width: qrBoxSize + 16,
-    height: qrBoxSize + 44,
-    color: rgb(0.98, 0.97, 1),
-    borderColor: rgb(0.82, 0.76, 0.96),
-    borderWidth: 1,
+    x: qrBoxX,
+    y: qrBoxY,
+    width: qrBoxW,
+    height: qrBoxH,
+    color: rgb(1, 1, 1),
+    borderColor: rgb(0.84, 0.82, 0.92),
+    borderWidth: 0.8,
   });
 
   page.drawImage(qrImage, {
-    x: qrBoxX,
-    y: qrBoxY,
-    width: qrBoxSize,
-    height: qrBoxSize,
+    x: qrBoxX + qrPad,
+    y: qrBoxY + qrPad,
+    width: qrSize,
+    height: qrSize,
   });
 
-  page.drawText(toPdfSafeText(ticket.ticketId), {
-    x: qrBoxX + 14,
-    y: qrBoxY - 15,
-    size: 9,
+  // 4 Sharp Viewfinder Corner Brackets around QR Frame
+  const arm = 9;
+  const bColor = theme.bracket;
+  const bThick = 1.6;
+  // Top-left
+  page.drawLine({ start: { x: qrBoxX, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + arm, y: qrBoxY + qrBoxH }, thickness: bThick, color: bColor });
+  page.drawLine({ start: { x: qrBoxX, y: qrBoxY + qrBoxH }, end: { x: qrBoxX, y: qrBoxY + qrBoxH - arm }, thickness: bThick, color: bColor });
+  // Top-right
+  page.drawLine({ start: { x: qrBoxX + qrBoxW - arm, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH }, thickness: bThick, color: bColor });
+  page.drawLine({ start: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH - arm }, thickness: bThick, color: bColor });
+  // Bottom-left
+  page.drawLine({ start: { x: qrBoxX, y: qrBoxY }, end: { x: qrBoxX + arm, y: qrBoxY }, thickness: bThick, color: bColor });
+  page.drawLine({ start: { x: qrBoxX, y: qrBoxY }, end: { x: qrBoxX, y: qrBoxY + arm }, thickness: bThick, color: bColor });
+  // Bottom-right
+  page.drawLine({ start: { x: qrBoxX + qrBoxW - arm, y: qrBoxY }, end: { x: qrBoxX + qrBoxW, y: qrBoxY }, thickness: bThick, color: bColor });
+  page.drawLine({ start: { x: qrBoxX + qrBoxW, y: qrBoxY }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + arm }, thickness: bThick, color: bColor });
+
+  // Stub Sequence Caption beneath QR
+  const captionW = fontMono.widthOfTextAtSize(stubCode, 7.6);
+  page.drawText(stubCode, {
+    x: stubCenterX - captionW / 2,
+    y: footerLineY + 9,
+    size: 7.6,
     font: fontMono,
-    color: rgb(0.18, 0.1, 0.38),
+    color: rgb(0.18, 0.12, 0.42),
   });
 
-  page.drawText(`SIG: ${toPdfSafeText(ticket.qrSignature)}`, {
-    x: qrBoxX + 18,
-    y: qrBoxY - 27,
-    size: 7.5,
-    font: fontMono,
-    color: rgb(0.45, 0.42, 0.56),
-  });
-
-  const drawField = (
-    label: string,
-    value: string,
-    x: number,
-    y: number,
-    mono = false,
-    highlight = false
-  ) => {
-    page.drawText(label.toUpperCase(), {
-      x,
-      y,
-      size: 7.5,
-      font: fontBold,
-      color: rgb(0.47, 0.45, 0.58),
-    });
-    page.drawText(toPdfSafeText(value), {
-      x,
-      y: y - 14,
-      size: 10.5,
-      font: mono ? fontMono : fontBold,
-      color: highlight ? rgb(0.36, 0.15, 0.72) : rgb(0.09, 0.1, 0.16),
-    });
-  };
-
-  drawField('Attendee Full Name', ticket.customerName, leftColX, bodyTop);
-  drawField(
-    'Mobile Number',
-    formatNepalMobileDisplay(ticket.mobileNumber),
-    midColX,
-    bodyTop,
-    true
-  );
-
-  drawField('Customer Email', ticket.email, leftColX, bodyTop - 46);
-
-  drawField(
-    'Unique Booking ID',
-    ticket.bookingId,
-    leftColX,
-    bodyTop - 92,
-    true,
-    true
-  );
-  drawField(
-    'Unique Ticket ID',
-    ticket.ticketId,
-    midColX,
-    bodyTop - 92,
-    true,
-    true
-  );
-
-  drawField(
-    'Ticket Category & Qty',
-    `${ticket.ticketCategory} Admission (${ticket.quantity} Pass${
-      ticket.quantity > 1 ? 'es' : ''
-    })`,
-    leftColX,
-    bodyTop - 138
-  );
-  drawField(
-    'Verified Amount Paid',
-    `${formatNpr(ticket.amountPaid, 'NPR')} (${formatNpr(
-      ticket.amountPaid,
-      'Rs.'
-    )})`,
-    midColX,
-    bodyTop - 138,
-    true,
-    true
-  );
-
-  drawField('Show Time', ticket.eventTime, leftColX, bodyTop - 184);
-  drawField(
-    'Payment Reference',
-    ticket.transactionId || 'VERIFIED-QR',
-    midColX,
-    bodyTop - 184,
-    true
-  );
-
-  // Dashed Tear Line
-  const dividerY = bodyTop - 228;
-  for (let dashX = cardX + 16; dashX < cardX + cardW - 16; dashX += 10) {
+  // Vertical Perforation Line separating Pass Body & QR Stub
+  for (let py = footerLineY + 6; py < headerY - 4; py += 7) {
     page.drawLine({
-      start: { x: dashX, y: dividerY },
-      end: { x: dashX + 5, y: dividerY },
-      thickness: 1,
-      color: rgb(0.78, 0.73, 0.92),
+      start: { x: stubX, y: py },
+      end: { x: stubX, y: Math.min(py + 3.5, headerY - 4) },
+      thickness: 0.9,
+      color: rgb(0.77, 0.75, 0.87),
     });
   }
 
-  // Verified Badge Box
-  const verifyBoxY = dividerY - 64;
-  page.drawRectangle({
-    x: leftColX,
-    y: verifyBoxY,
-    width: cardW - 52,
-    height: 44,
-    color: rgb(0.93, 0.98, 0.95),
-    borderColor: rgb(0.62, 0.88, 0.73),
-    borderWidth: 1,
+  // Astra Technology Horizon Footer Strip (Full Width)
+  page.drawLine({
+    start: { x: cardX + 12, y: footerLineY },
+    end: { x: cardRight - 12, y: footerLineY },
+    thickness: 0.7,
+    color: rgb(0.88, 0.87, 0.93),
   });
 
-  page.drawText('PAYMENT VERIFIED BY JAY MEDIA OFFICIAL BOX OFFICE', {
-    x: leftColX + 14,
-    y: verifyBoxY + 26,
-    size: 9,
-    font: fontBold,
-    color: rgb(0.05, 0.42, 0.24),
-  });
-
-  page.drawText(
-    `Issued: ${toPdfSafeText(
-      new Date(ticket.generatedAt).toUTCString()
-    )}  |  Status: VALID FOR ENTRY`,
-    {
-      x: leftColX + 14,
-      y: verifyBoxY + 11,
-      size: 8.5,
-      font: fontRegular,
-      color: rgb(0.16, 0.35, 0.25),
-    }
-  );
-
-  // Entry Instructions & Terms
-  const rulesTop = verifyBoxY - 26;
-  page.drawText('IMPORTANT STADIUM ENTRY GUIDELINES (JAY MEDIA):', {
-    x: leftColX,
-    y: rulesTop,
-    size: 9.5,
-    font: fontBold,
-    color: rgb(0.18, 0.1, 0.38),
-  });
-
-  const guidelines = [
-    '1. Present this PDF e-ticket (digital on smartphone or printed) at the General Gate at Itahari Stadium.',
-    '2. Carry a valid government-issued photo ID matching the attendee name on this booking.',
-    '3. The QR code above is cryptographically signed and valid for one-time entry for the stated ticket quantity.',
-    '4. Gates open at 3:30 PM NPT on Saturday, December 19, 2026. Arrive early for smooth QR scanning.',
-    '5. Outside food, glass bottles, laser pointers, and prohibited items are strictly not permitted inside the stadium.',
-    '6. Official Organizer: JAY MEDIA Management Pvt. Ltd., Central Mall, Biratnagar | Support: +977 9851143338',
-  ];
-
-  guidelines.forEach((line, idx) => {
-    page.drawText(toPdfSafeText(line), {
-      x: leftColX,
-      y: rulesTop - 18 - idx * 15,
-      size: 8.2,
-      font: fontRegular,
-      color: rgb(0.28, 0.3, 0.38),
+  let footerTextX = bodyLeftX;
+  if (astraLogoImg) {
+    const astraH = 16;
+    const scale = astraH / astraLogoImg.height;
+    const astraW = Math.min(24, astraLogoImg.width * scale);
+    page.drawImage(astraLogoImg, {
+      x: bodyLeftX,
+      y: cardY + 6,
+      width: astraW,
+      height: astraH,
     });
-  });
+    footerTextX = bodyLeftX + astraW + 7;
+  }
 
-  // Footer
   page.drawText(
-    'Generated securely by JAY MEDIA Official Box Office (https://jmmevents.com/Events-booking)',
+    'Managed by Astra Technology Horizon Pvt. Ltd. | astratech.com.np | 9852048719 | contact@astratech.com.np',
     {
-      x: leftColX,
-      y: cardY + 16,
-      size: 8,
-      font: fontRegular,
-      color: rgb(0.52, 0.52, 0.62),
+      x: footerTextX,
+      y: cardY + 10.5,
+      size: 7.1,
+      font: fontBold,
+      color: rgb(0.24, 0.28, 0.38),
     }
   );
+
+  // Die-Cut Circular Perforation Notches on Top & Bottom of Stub Seam
+  page.drawCircle({
+    x: stubX,
+    y: cardTop,
+    size: 7,
+    color: outerBg,
+    borderColor: rgb(0.81, 0.79, 0.9),
+    borderWidth: 0.9,
+  });
+  page.drawCircle({
+    x: stubX,
+    y: cardY,
+    size: 7,
+    color: outerBg,
+    borderColor: rgb(0.81, 0.79, 0.9),
+    borderWidth: 0.9,
+  });
+  // Cleanly mask outer top/bottom bleed outside card bounds
+  page.drawRectangle({ x: stubX - 10, y: cardTop + 0.6, width: 20, height: height - cardTop, color: outerBg });
+  page.drawRectangle({ x: stubX - 10, y: 0, width: 20, height: cardY - 0.6, color: outerBg });
+}
+
+/**
+ * Generates a compact multi-page PDF containing one individual QR pass card per guest ticket.
+ */
+export async function generateConcertBookingPdf(
+  tickets: TicketDocument[],
+  issuedWithTokens?: IssuedTicketWithToken[]
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const first = tickets[0];
+  pdfDoc.setTitle(
+    `JAY MEDIA E-Tickets - ${toPdfSafeText(first?.bookingId || 'Booking')}`
+  );
+  pdfDoc.setAuthor('JAY MEDIA Management Pvt. Ltd.');
+  pdfDoc.setSubject(toPdfSafeText(first?.eventName || 'Concert Pass'));
+
+  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
+
+  const { jayLogoImg, astraLogoImg } = await loadBrandAssets(pdfDoc);
+
+  const tokenByTicketId = new Map<string, string>();
+  if (issuedWithTokens) {
+    for (const item of issuedWithTokens) {
+      tokenByTicketId.set(item.ticket.ticketId, item.rawToken);
+    }
+  }
+
+  for (const ticket of tickets) {
+    const rawToken = resolveRawTokenForTicket(
+      ticket,
+      tokenByTicketId.get(ticket.ticketId)
+    );
+    await appendTicketPage({
+      pdfDoc,
+      ticket,
+      rawToken,
+      fontRegular,
+      fontBold,
+      fontMono,
+      jayLogoImg,
+      astraLogoImg,
+    });
+  }
+
+  return pdfDoc.save();
+}
+
+export async function generateConcertTicketPdf(
+  ticket: TicketDocument,
+  rawToken?: string
+): Promise<Uint8Array> {
+  return generateConcertBookingPdf(
+    [ticket],
+    rawToken ? [{ ticket, rawToken }] : undefined
+  );
+}
+
+/**
+ * Generates an A4 3x4 (12-per-page) print-ready cutting sheet PDF containing
+ * clear category headers, guest names, large scannable QR codes, and Astra footer.
+ */
+export async function generateCompactQrGridPdf(
+  tickets: TicketDocument[],
+  issuedWithTokens?: IssuedTicketWithToken[]
+): Promise<Uint8Array> {
+  if (!tickets.length) {
+    throw new Error('Cannot generate QR print sheet without tickets.');
+  }
+
+  const pdfDoc = await PDFDocument.create();
+  pdfDoc.setTitle(`JAY MEDIA Print Sheet - ${tickets[0].eventName}`);
+  pdfDoc.setAuthor('JAY MEDIA');
+
+  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
+  const { astraLogoImg } = await loadBrandAssets(pdfDoc);
+
+  const tokenByTicketId = new Map<string, string>();
+  if (issuedWithTokens) {
+    for (const item of issuedWithTokens) {
+      tokenByTicketId.set(item.ticket.ticketId, item.rawToken);
+    }
+  }
+
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const cols = 3;
+  const rows = 4;
+  const perPage = cols * rows;
+  const marginX = 24;
+  const marginY = 26;
+  const gapX = 10;
+  const gapY = 10;
+  const cellW = (pageWidth - marginX * 2 - gapX * (cols - 1)) / cols;
+  const cellH = (pageHeight - marginY * 2 - gapY * (rows - 1)) / rows;
+
+  for (let startIdx = 0; startIdx < tickets.length; startIdx += perPage) {
+    const page = pdfDoc.addPage([pageWidth, pageHeight]);
+    const pageTickets = tickets.slice(startIdx, startIdx + perPage);
+
+    for (let cellIdx = 0; cellIdx < pageTickets.length; cellIdx += 1) {
+      const ticket = pageTickets[cellIdx];
+      const col = cellIdx % cols;
+      const row = Math.floor(cellIdx / cols);
+      const cellX = marginX + col * (cellW + gapX);
+      const cellTop = pageHeight - marginY - row * (cellH + gapY);
+      const cellY = cellTop - cellH;
+      const accent = getCategoryAccentRgb(ticket.ticketCategory || 'GENERAL');
+
+      // Card container
+      page.drawRectangle({
+        x: cellX,
+        y: cellY,
+        width: cellW,
+        height: cellH,
+        color: rgb(1, 1, 1),
+        borderColor: rgb(0.84, 0.86, 0.9),
+        borderWidth: 0.8,
+      });
+
+      // Top category header band
+      page.drawRectangle({
+        x: cellX,
+        y: cellTop - 22,
+        width: cellW,
+        height: 22,
+        color: accent,
+      });
+
+      const catLabel = toPdfSafeText(
+        (ticket.ticketCategory || 'GENERAL').toUpperCase()
+      ).slice(0, 22);
+      page.drawText(catLabel, {
+        x: cellX + 8,
+        y: cellTop - 15,
+        size: 8.5,
+        font: fontBold,
+        color: rgb(1, 1, 1),
+      });
+
+      const rawToken = resolveRawTokenForTicket(
+        ticket,
+        tokenByTicketId.get(ticket.ticketId)
+      );
+      const qrPng = await QRCode.toBuffer(rawToken, {
+        type: 'png',
+        errorCorrectionLevel: 'M',
+        margin: 2,
+        width: 360,
+        color: {
+          dark: '#0F172A',
+          light: '#FFFFFF',
+        },
+      });
+      const qrImg = await pdfDoc.embedPng(qrPng);
+      const qrSize = 96;
+      const qrX = cellX + (cellW - qrSize) / 2;
+      const qrY = cellTop - 22 - 5 - qrSize;
+
+      page.drawImage(qrImg, {
+        x: qrX,
+        y: qrY,
+        width: qrSize,
+        height: qrSize,
+      });
+
+      const guestLine = toPdfSafeText(ticket.guestName || 'Guest').slice(0, 26);
+      page.drawText(guestLine, {
+        x: cellX + 8,
+        y: qrY - 12,
+        size: 8.5,
+        font: fontBold,
+        color: rgb(0.08, 0.1, 0.16),
+      });
+
+      page.drawText('JAY MEDIA MANAGEMENT PVT. LTD.', {
+        x: cellX + 8,
+        y: qrY - 22,
+        size: 6.4,
+        font: fontBold,
+        color: rgb(0.32, 0.34, 0.44),
+      });
+
+      const gridTicketNo = toPdfSafeText(ticket.ticketId || '').slice(0, 30);
+      if (gridTicketNo) {
+        page.drawText(gridTicketNo, {
+          x: cellX + 8,
+          y: qrY - 31.5,
+          size: 7,
+          font: fontMono,
+          color: rgb(0.42, 0.44, 0.54),
+        });
+      }
+
+      // Small Astra Technology Horizon Pvt. Ltd. footer in each badge card
+      page.drawLine({
+        start: { x: cellX + 6, y: cellY + 21 },
+        end: { x: cellX + cellW - 6, y: cellY + 21 },
+        thickness: 0.5,
+        color: rgb(0.88, 0.89, 0.92),
+      });
+
+      let badgeFooterX = cellX + 8;
+      if (astraLogoImg) {
+        const iconH = 14;
+        const scale = iconH / astraLogoImg.height;
+        const iconW = Math.min(18, astraLogoImg.width * scale);
+        page.drawImage(astraLogoImg, {
+          x: cellX + 7,
+          y: cellY + 3.5,
+          width: iconW,
+          height: iconH,
+        });
+        badgeFooterX = cellX + 7 + iconW + 4;
+      }
+
+      page.drawText('Managed by Astra Technology Horizon Pvt. Ltd.', {
+        x: badgeFooterX,
+        y: cellY + 12.5,
+        size: 5.2,
+        font: fontBold,
+        color: rgb(0.22, 0.26, 0.36),
+      });
+
+      page.drawText('astratech.com.np | 9852048719 | contact@astratech.com.np', {
+        x: badgeFooterX,
+        y: cellY + 5.5,
+        size: 4.8,
+        font: fontRegular,
+        color: rgb(0.32, 0.36, 0.45),
+      });
+    }
+  }
 
   return pdfDoc.save();
 }

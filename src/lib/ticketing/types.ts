@@ -7,11 +7,14 @@ export const TICKETING_COLLECTIONS = {
   PAYMENTS: 'payments',
   TICKETS: 'tickets',
   BOOKING_LOCKS: 'bookingLocks',
+  SCANNERS: 'scanners',
+  SCAN_LOGS: 'scanLogs',
+  QR_BATCHES: 'qrBatches',
   GATEWAY_SETTINGS: 'ticketingGatewaySettings',
 } as const;
 
 export const BOOKING_HOLD_MINUTES = 15;
-export const MAX_TICKETS_PER_BOOKING = 1;
+export const MAX_TICKETS_PER_BOOKING = 10;
 
 export type EventStatus = 'published' | 'draft' | 'sold_out' | 'completed';
 export type TicketTypeStatus = 'active' | 'sold_out' | 'inactive';
@@ -36,6 +39,13 @@ export type ManualPaymentStatus =
   | 'Rejected'
   | 'Expired';
 export type TicketStatus = 'valid' | 'used' | 'cancelled';
+
+export type ScanResultType =
+  | 'SUCCESS'
+  | 'ALREADY_USED'
+  | 'CANCELLED'
+  | 'INVALID'
+  | 'ERROR';
 
 /**
  * 1. Firestore `events/{eventId}` Document
@@ -100,6 +110,7 @@ export interface PublicTicketAvailability {
 
 /**
  * 3. Firestore `bookings/{bookingId}` Document
+ * Represents a single booking order which can hold 1..N individual guest tickets.
  */
 export interface BookingDocument {
   bookingId: string;
@@ -115,8 +126,9 @@ export interface BookingDocument {
   customerName: string;
   mobileNumber: string;
   email: string;
+  guestNames: string[];
   ticketType: string;
-  quantity: 1;
+  quantity: number;
   unitOriginalPrice: number;
   unitDiscountAmount: number;
   unitFinalPrice: number;
@@ -128,7 +140,10 @@ export interface BookingDocument {
   paymentStatus: BookingPaymentStatus;
   paymentRemarks?: string;
   transactionId?: string;
+  /** Primary/first ticket ID (preserved for backward compatibility) */
   ticketId?: string;
+  /** All individual guest Ticket IDs generated for this booking */
+  ticketIds?: string[];
   reservationReleased: boolean;
   submittedAt?: string;
   expiresAt: string;
@@ -162,10 +177,12 @@ export interface PaymentDocument {
 
 /**
  * 5. Firestore `tickets/{ticketId}` Document
+ * Strictly represents ONE individual guest admission pass with its own unique cryptographic QR token.
  */
 export interface TicketDocument {
   ticketId: string;
   bookingId: string;
+  batchId?: string;
   eventId: string;
   eventName: string;
   artistName: string;
@@ -175,21 +192,100 @@ export interface TicketDocument {
   customerName: string;
   mobileNumber: string;
   email: string;
+  guestNumber: number;
+  totalGuestsInBooking: number;
+  guestName: string;
   ticketCategory: string;
-  quantity: 1;
+  unitPrice: number;
   amountPaid: number;
   currency: 'NPR';
   transactionId: string;
-  qrCode: string;
-  qrSignature: string;
+  /** SHA-256 hex digest of the unique cryptographic QR token */
+  qrTokenHash: string;
+  /** AES-256-GCM encrypted QR token for authorized server PDF rendering */
+  qrTokenEncrypted: string;
+  qrVersion: number;
+  /** Legacy fields kept optional for backward compatibility with older records */
+  qrCode?: string;
+  qrSignature?: string;
   ticketStatus: TicketStatus;
+  checkedInAt: string | null;
+  checkedInBy: string | null;
+  checkedInByName: string | null;
+  gateId: string | null;
+  gateName: string | null;
+  cancelledAt: string | null;
   emailSentAt: string | null;
   generatedAt: string;
 }
 
 /**
+ * Public/Admin-safe Ticket view (never exposes qrTokenEncrypted or raw secret token)
+ */
+export type PublicTicketRecord = Omit<
+  TicketDocument,
+  'qrTokenEncrypted' | 'qrTokenHash'
+>;
+
+/**
+ * Issued ticket paired with its raw token in-memory during immediate PDF/email generation
+ */
+export interface IssuedTicketWithToken {
+  ticket: TicketDocument;
+  rawToken: string;
+}
+
+/**
+ * 6. Firestore `scanners/{scannerId}` Document
+ */
+export interface ScannerDocument {
+  scannerId: string;
+  uid: string;
+  email: string;
+  scannerName: string;
+  assignedGateId: string;
+  assignedGateName: string;
+  eventId: string;
+  active: boolean;
+  totalScans: number;
+  successfulEntries: number;
+  rejectedScans: number;
+  duplicateScans?: number;
+  lastScanAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * 7. Firestore `scanLogs/{scanId}` Document
+ */
+export interface PreviousCheckInDetails {
+  checkedInAt: string;
+  checkedInBy: string;
+  checkedInByName: string | null;
+  gateId: string;
+  gateName: string | null;
+}
+
+export interface ScanLogDocument {
+  scanId: string;
+  ticketId: string | null;
+  bookingId: string | null;
+  guestName: string | null;
+  ticketCategory: string | null;
+  eventId: string;
+  scannerId: string;
+  scannerName: string;
+  gateId: string;
+  gateName: string;
+  scanResult: ScanResultType;
+  rejectionReason: string | null;
+  previousCheckIn: PreviousCheckInDetails | null;
+  timestamp: string;
+}
+
+/**
  * Uniqueness Lock Document (`bookingLocks/{lockId}`)
- * Guarantees 1 ticket per mobile number and 1 ticket per email address.
  */
 export interface BookingUniquenessLock {
   lockId: string;
@@ -217,15 +313,49 @@ export interface ManualQrPaymentConfig {
   updatedAt: string;
 }
 
+export interface GateMonitoringStats {
+  totalTicketsIssued: number;
+  totalGuestsCheckedIn: number;
+  remainingGuests: number;
+  totalCancelledTickets: number;
+  totalScanAttempts: number;
+  rejectedScans: number;
+  duplicateScanAttempts: number;
+  entriesByGate: Array<{
+    gateId: string;
+    gateName: string;
+    successfulEntries: number;
+    rejectedScans: number;
+    duplicateAttempts: number;
+  }>;
+  entriesByScanner: Array<{
+    scannerId: string;
+    scannerName: string;
+    assignedGateId: string;
+    assignedGateName: string;
+    successfulEntries: number;
+    rejectedScans: number;
+    duplicateAttempts?: number;
+    active: boolean;
+  }>;
+  entriesByCategory: Array<{
+    category: string;
+    issued: number;
+    checkedIn: number;
+    remaining: number;
+    cancelled: number;
+  }>;
+}
+
 export const createBookingRequestSchema = z.object({
   eventId: z.string().min(1),
   ticketTypeId: z.string().min(1),
   quantity: z.coerce
     .number()
     .int()
-    .refine((val) => val === 1, {
-      message:
-        'Only 1 ticket is allowed per mobile number and email address.',
+    .min(1, { message: 'Please select at least 1 ticket.' })
+    .max(MAX_TICKETS_PER_BOOKING, {
+      message: `Maximum ${MAX_TICKETS_PER_BOOKING} tickets allowed per booking.`,
     }),
   customerName: z
     .string()
@@ -233,13 +363,17 @@ export const createBookingRequestSchema = z.object({
     .min(2, { message: 'Full name must be at least 2 characters.' })
     .max(100, { message: 'Full name cannot exceed 100 characters.' }),
   mobileNumber: z.string().trim().min(10, {
-    message: 'Please enter a valid 10-digit Nepal mobile number.',
+    message: 'Please enter a valid 10-digit mobile number.',
   }),
   email: z
     .string()
     .trim()
     .email({ message: 'Please enter a valid email address for ticket delivery.' })
     .max(160),
+  guestNames: z
+    .array(z.string().trim().max(100))
+    .max(MAX_TICKETS_PER_BOOKING)
+    .optional(),
   acceptedTerms: z.literal(true, {
     error: 'You must accept the event Terms and Conditions to continue.',
   }),
@@ -247,6 +381,14 @@ export const createBookingRequestSchema = z.object({
 });
 
 export type CreateBookingRequest = z.infer<typeof createBookingRequestSchema>;
+
+/**
+ * Internal-only extension used strictly by server test harnesses when overriding the 1-booking-per-phone/email lock.
+ * Never exposed on the public POST /api/bookings Zod schema.
+ */
+export type InternalCreateBookingInput = CreateBookingRequest & {
+  allowMultipleBookings?: boolean;
+};
 
 export const adminUpdateTicketingSchema = z.object({
   eventId: z.string().min(1),
@@ -264,6 +406,92 @@ export const adminUpdateTicketingSchema = z.object({
   originalPrice: z.coerce.number().int().min(100).max(500000).optional(),
   discountAmount: z.coerce.number().int().min(0).max(500000).optional(),
   availableQuantity: z.coerce.number().int().min(0).max(100000).optional(),
+  maxPerOrder: z.coerce.number().int().min(1).max(20).optional(),
   ticketStatus: z.enum(['active', 'sold_out', 'inactive']).optional(),
   qrImage: z.string().min(1).max(500).optional(),
 });
+
+export const createScannerRequestSchema = z.object({
+  scannerName: z.string().trim().min(2).max(100),
+  email: z.string().trim().email().max(160),
+  password: z.string().min(6).max(128).optional(),
+  assignedGateId: z.string().trim().min(2).max(40),
+  assignedGateName: z.string().trim().min(2).max(100),
+  eventId: z.string().trim().min(1).optional(),
+});
+
+export const verifyScanRequestSchema = z.object({
+  token: z.string().trim().min(8, {
+    message: 'Invalid or empty QR token.',
+  }),
+});
+
+/**
+ * 8. Firestore `qrBatches/{batchId}` Document
+ * Represents an admin-generated bulk guest QR issuance batch across one or more categories.
+ */
+export interface QrBatchCategorySummary {
+  category: string;
+  quantity: number;
+  guestPrefix: string;
+  codePrefix: string;
+}
+
+export interface QrBatchScanStats {
+  scannedCount: number;
+  validCount: number;
+  cancelledCount: number;
+  byCategory: Record<
+    string,
+    {
+      scannedCount: number;
+      validCount: number;
+      cancelledCount: number;
+    }
+  >;
+}
+
+export interface QrBatchDocument {
+  batchId: string;
+  eventId: string;
+  eventName: string;
+  label: string;
+  notes?: string;
+  categories: QrBatchCategorySummary[];
+  totalQuantity: number;
+  createdByEmail: string;
+  status: 'active' | 'cancelled';
+  createdAt: string;
+  updatedAt: string;
+  scanStats?: QrBatchScanStats;
+}
+
+export const qrBatchCategoryInputSchema = z.object({
+  category: z.string().trim().min(2, { message: 'Category name is required.' }).max(80),
+  quantity: z.coerce
+    .number()
+    .int()
+    .min(1, { message: 'Category quantity must be at least 1.' })
+    .max(5000, { message: 'Single category cannot exceed 5,000 passes.' }),
+  guestPrefix: z.string().trim().max(60).optional(),
+});
+
+export const createQrBatchRequestSchema = z
+  .object({
+    eventId: z.string().trim().min(1).optional(),
+    label: z.string().trim().min(2, { message: 'Batch label is required.' }).max(120),
+    notes: z.string().trim().max(400).optional(),
+    categories: z
+      .array(qrBatchCategoryInputSchema)
+      .min(1, { message: 'Add at least one ticket category.' })
+      .max(20),
+  })
+  .refine(
+    (data) => {
+      const total = data.categories.reduce((sum, c) => sum + c.quantity, 0);
+      return total >= 1 && total <= 5000;
+    },
+    { message: 'Total tickets across categories in one batch must be between 1 and 5,000.' }
+  );
+
+export type CreateQrBatchRequest = z.infer<typeof createQrBatchRequestSchema>;

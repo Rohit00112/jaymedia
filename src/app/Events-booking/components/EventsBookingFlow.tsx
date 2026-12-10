@@ -15,12 +15,14 @@ import CustomerDetails from './CustomerDetails';
 import ManualQrPayment from './ManualQrPayment';
 import PaymentSuccess from './PaymentSuccess';
 
-const SESSION_STORAGE_KEY = 'jmm_events_manual_qr_booking_v1';
+const SESSION_STORAGE_KEY = 'jmm_events_manual_qr_booking_v2';
 
 interface StoredBookingSession {
   bookingId: string;
   accessToken: string;
   customerValues?: CustomerDetailsFormValues;
+  quantity?: number;
+  guestNames?: string[];
 }
 
 interface EventsBookingFlowProps {
@@ -46,6 +48,8 @@ export default function EventsBookingFlow({
   const [acceptedTerms, setAcceptedTerms] = useState<boolean>(true);
   const [ticketInfo, setTicketInfo] =
     useState<PublicTicketAvailability>(initialTicket);
+  const [quantity, setQuantity] = useState<number>(1);
+  const [guestNames, setGuestNames] = useState<string[]>(['']);
   const [customerValues, setCustomerValues] =
     useState<CustomerDetailsFormValues>({
       fullName: '',
@@ -96,7 +100,6 @@ export default function EventsBookingFlow({
     }
   }, [event.eventId]);
 
-  // Restore active pending or submitted booking from sessionStorage
   useEffect(() => {
     let savedSession: StoredBookingSession | null = null;
     try {
@@ -115,6 +118,12 @@ export default function EventsBookingFlow({
       if (savedSession.customerValues) {
         setCustomerValues(savedSession.customerValues);
       }
+      if (savedSession.quantity) {
+        setQuantity(savedSession.quantity);
+      }
+      if (Array.isArray(savedSession.guestNames)) {
+        setGuestNames(savedSession.guestNames);
+      }
 
       if (savedSession.bookingId && savedSession.accessToken) {
         const token = savedSession.accessToken;
@@ -122,8 +131,11 @@ export default function EventsBookingFlow({
           const res = await fetch(
             `/api/bookings?bookingId=${encodeURIComponent(
               savedSession.bookingId
-            )}&token=${encodeURIComponent(token)}`,
-            { cache: 'no-store' }
+            )}`,
+            {
+              headers: { 'x-booking-token': token },
+              cache: 'no-store',
+            }
           );
           if (!res.ok) {
             sessionStorage.removeItem(SESSION_STORAGE_KEY);
@@ -159,6 +171,23 @@ export default function EventsBookingFlow({
     })();
   }, []);
 
+  const handleQuantityChange = useCallback(
+    (nextQty: number) => {
+      const maxAllowed = Math.max(
+        1,
+        Math.min(ticketInfo.maxPerOrder, ticketInfo.availableQuantity)
+      );
+      const clamped = Math.max(1, Math.min(maxAllowed, nextQty));
+      setQuantity(clamped);
+      setGuestNames((prev) => {
+        const next = [...prev];
+        while (next.length < clamped) next.push('');
+        return next.slice(0, clamped);
+      });
+    },
+    [ticketInfo.availableQuantity, ticketInfo.maxPerOrder]
+  );
+
   const handleCreateBooking = async (values: CustomerDetailsFormValues) => {
     setIsCreatingBooking(true);
     setCustomerServerError(null);
@@ -166,18 +195,27 @@ export default function EventsBookingFlow({
     setQrStepError(null);
     setCustomerValues(values);
 
+    const normalizedGuests = Array.from({ length: quantity }).map((_, idx) => {
+      const entered = guestNames[idx]?.trim();
+      if (entered) return entered;
+      return idx === 0
+        ? values.fullName.trim()
+        : `${values.fullName.trim()} (Guest ${idx + 1})`;
+    });
+
     try {
-      const idempotencyKey = `${values.email.trim().toLowerCase()}:${event.eventId}:${ticketInfo.ticketTypeId}:1`;
+      const idempotencyKey = `${values.email.trim().toLowerCase()}:${event.eventId}:${ticketInfo.ticketTypeId}:${quantity}`;
       const res = await fetch('/api/bookings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           eventId: event.eventId,
           ticketTypeId: ticketInfo.ticketTypeId,
-          quantity: 1,
+          quantity,
           customerName: values.fullName,
           mobileNumber: values.mobileNumber,
           email: values.email,
+          guestNames: normalizedGuests,
           acceptedTerms: true,
           idempotencyKey,
         }),
@@ -186,8 +224,7 @@ export default function EventsBookingFlow({
       const data = await res.json();
       if (!res.ok || !data?.booking || !data?.accessToken) {
         setCustomerServerError(
-          data?.error ||
-            'Unable to reserve ticket. Only 1 ticket is allowed per mobile number and email.'
+          data?.error || 'Unable to reserve tickets. Please check your details.'
         );
         if (data?.field === 'mobileNumber' || data?.field === 'email') {
           setCustomerErrorField(data.field);
@@ -207,6 +244,8 @@ export default function EventsBookingFlow({
           bookingId: createdBooking.bookingId,
           accessToken: token,
           customerValues: values,
+          quantity,
+          guestNames: normalizedGuests,
         };
         sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(toStore));
       } catch {
@@ -218,7 +257,7 @@ export default function EventsBookingFlow({
       scrollToFlowTop();
     } catch {
       setCustomerServerError(
-        'Network error while reserving your ticket. Please check your connection and try again.'
+        'Network error while reserving your tickets. Please check your connection and try again.'
       );
     } finally {
       setIsCreatingBooking(false);
@@ -288,7 +327,7 @@ export default function EventsBookingFlow({
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
       await refreshAvailability();
       setQrStepError(
-        'Your 15-minute reservation window expired and the held ticket was released. Start a fresh reservation to continue.'
+        'Your 15-minute reservation window expired and held tickets were released. Start a fresh reservation to continue.'
       );
     } catch {
       // Ignore
@@ -330,10 +369,17 @@ export default function EventsBookingFlow({
     setQrStepError(null);
     setCustomerServerError(null);
     setCustomerErrorField(null);
+    setQuantity(1);
+    setGuestNames(['']);
     await refreshAvailability();
     setCurrentStep(2);
     scrollToFlowTop();
   }, [refreshAvailability, scrollToFlowTop]);
+
+  const maxSelectable = Math.max(
+    1,
+    Math.min(ticketInfo.maxPerOrder, ticketInfo.availableQuantity)
+  );
 
   return (
     <div ref={containerTopRef} className="space-y-8">
@@ -364,6 +410,8 @@ export default function EventsBookingFlow({
           eventName={event.eventName}
           venue={event.venue}
           ticket={ticketInfo}
+          quantity={quantity}
+          onQuantityChange={handleQuantityChange}
           onBack={() => {
             setCurrentStep(1);
             scrollToFlowTop();
@@ -378,11 +426,16 @@ export default function EventsBookingFlow({
       {currentStep === 3 && (
         <CustomerDetails
           category={ticketInfo.category}
+          quantity={quantity}
+          maxSelectable={maxSelectable}
           pricingRule={pricingRule}
           defaultValues={customerValues}
+          guestNames={guestNames}
           isSubmitting={isCreatingBooking}
           serverError={customerServerError}
           serverErrorField={customerErrorField}
+          onQuantityChange={handleQuantityChange}
+          onGuestNamesChange={setGuestNames}
           onBack={() => {
             setCurrentStep(2);
             scrollToFlowTop();

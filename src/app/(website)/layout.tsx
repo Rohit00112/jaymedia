@@ -1,7 +1,12 @@
+import type { Metadata } from 'next';
 import { Navbar } from '@/components/navigation';
 import { Footer } from '@/components/footer';
 import WhatsAppFloat from '@/components/shared/WhatsAppFloat';
 import BackToTop from '@/components/shared/BackToTop';
+
+export const metadata: Metadata = {
+  manifest: '/manifest.webmanifest',
+};
 
 export default function WebsiteLayout({
   children,
