@@ -14,19 +14,29 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const slug = searchParams.get('slug')?.trim();
-    const includeDrafts = searchParams.get('all') === '1';
+    const wantsDrafts = searchParams.get('all') === '1';
+    const isAdmin = wantsDrafts || Boolean(slug)
+      ? (await verifyAdminRequest(request)).authenticated
+      : false;
+    const includeDrafts = wantsDrafts && isAdmin;
 
     if (slug) {
       const event = await getEventRepo(slug);
       if (!event) {
         const fallback = getEventBySlug(slug);
-        if (!fallback) {
+        if (!fallback || (fallback.status === 'draft' && !isAdmin)) {
           return NextResponse.json(
             { error: `Event "${slug}" not found.` },
             { status: 404 }
           );
         }
         return NextResponse.json({ event: fallback });
+      }
+      if (event.status === 'draft' && !isAdmin) {
+        return NextResponse.json(
+          { error: `Event "${slug}" not found.` },
+          { status: 404 }
+        );
       }
       return NextResponse.json({ event });
     }

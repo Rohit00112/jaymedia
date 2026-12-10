@@ -16,6 +16,9 @@ import {
   LogOut,
   Video,
   Ticket,
+  Activity,
+  ShieldCheck,
+  QrCode,
 } from 'lucide-react';
 import { useAuth } from '@/lib/firebase/auth-context';
 import { siteConfig } from '@/config/site';
@@ -24,6 +27,9 @@ import { cn } from '@/lib/utils';
 const ADMIN_NAV = [
   { label: 'Overview', href: '/admin', icon: LayoutDashboard },
   { label: 'Booking Details', href: '/admin/bookings', icon: Ticket },
+  { label: 'Bulk QR Generator', href: '/admin/qr-generator', icon: QrCode },
+  { label: 'Gate Monitoring', href: '/admin/monitoring', icon: Activity },
+  { label: 'Gate Scanners', href: '/admin/scanners', icon: ShieldCheck },
   { label: 'Events & Pageants', href: '/admin/events', icon: Calendar },
   { label: 'Client Inquiries', href: '/admin/inquiries', icon: Inbox },
   { label: 'YouTube & Videos', href: '/admin/videos', icon: Video },
@@ -63,10 +69,10 @@ export default function AdminSidebar() {
   }, [user, pathname]);
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-b border-line bg-white lg:min-h-screen lg:w-64 lg:border-b-0 lg:border-r">
+    <aside className="sticky top-0 z-30 flex w-full shrink-0 flex-col border-b border-line bg-white lg:static lg:min-h-screen lg:w-64 lg:border-b-0 lg:border-r">
       {/* Brand Header */}
-      <div className="flex items-center justify-between border-b border-line px-5 py-4 lg:px-6 lg:py-5">
-        <Link href="/admin" className="flex items-center gap-3">
+      <div className="flex items-center justify-between border-b border-line px-4 py-3 sm:px-5 sm:py-4 lg:px-6 lg:py-5">
+        <Link href="/admin" className="flex items-center gap-2.5 sm:gap-3">
           <Image
             src={siteConfig.logo}
             alt="Jay Media Management"
@@ -79,14 +85,25 @@ export default function AdminSidebar() {
           </span>
         </Link>
 
-        <Link
-          href="/"
-          target="_blank"
-          className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:text-ink lg:hidden"
-        >
-          <span>Live Site</span>
-          <ExternalLink className="h-3 w-3" />
-        </Link>
+        <div className="flex items-center gap-1.5 lg:hidden">
+          <Link
+            href="/"
+            target="_blank"
+            className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-xs font-medium text-muted transition-colors hover:text-ink"
+          >
+            <span>Site</span>
+            <ExternalLink className="h-3 w-3" />
+          </Link>
+          <button
+            type="button"
+            onClick={() => logout()}
+            title="Sign out"
+            aria-label="Sign out"
+            className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-xs font-medium text-muted transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Navigation */}

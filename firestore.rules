@@ -7,22 +7,34 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid != null;
     }
 
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.role != 'scanner'
+        && (
+          request.auth.token.admin == true
+          || (
+            request.auth.token.email_verified == true
+            && request.auth.token.email.matches('.*@(jaymediamanagement|jaymedia)\\.com$')
+          )
+        );
+    }
+
     function isNonEmptyString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
     // 1. Events Catalog (`/events/{slug}`)
     match /events/{slug} {
-      allow read: if resource.data.status != 'draft' || isSignedIn();
-      allow create, update: if isSignedIn()
+      allow read: if resource.data.status != 'draft' || isAdmin();
+      allow create, update: if isAdmin()
         && isNonEmptyString(request.resource.data.title, 2, 160)
         && isNonEmptyString(request.resource.data.category, 2, 120);
-      allow delete: if isSignedIn();
+      allow delete: if isAdmin();
     }
 
     // 2. Contestant Registrations (`/registrations/{userCode}`)
     match /registrations/{userCode} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin();
       allow create: if isNonEmptyString(request.resource.data.userCode, 4, 24)
         && isNonEmptyString(request.resource.data.eventSlug, 1, 100)
         && isNonEmptyString(request.resource.data.name, 2, 100)
@@ -30,82 +42,99 @@ service cloud.firestore {
         && request.resource.data.age is int
         && request.resource.data.age >= 4
         && request.resource.data.age <= 40;
-      allow update, delete: if isSignedIn();
+      allow update, delete: if isAdmin();
     }
 
     // 3. Client Project Inquiries (`/inquiries/{inquiryId}`)
     match /inquiries/{inquiryId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin();
       allow create: if isNonEmptyString(request.resource.data.fullName, 2, 100)
         && isNonEmptyString(request.resource.data.email, 5, 160)
         && isNonEmptyString(request.resource.data.phone, 7, 20)
         && isNonEmptyString(request.resource.data.message, 5, 2000);
-      allow update, delete: if isSignedIn();
+      allow update, delete: if isAdmin();
     }
 
     // 4. News & Press Releases (`/news/{slug}`)
     match /news/{slug} {
-      allow read: if resource.data.status != 'draft' || isSignedIn();
-      allow create, update, delete: if isSignedIn();
+      allow read: if resource.data.status != 'draft' || isAdmin();
+      allow create, update, delete: if isAdmin();
     }
 
     // 5. Production Services (`/services/{slug}`)
     match /services/{slug} {
-      allow read: if resource.data.status != 'draft' || isSignedIn();
-      allow create, update, delete: if isSignedIn();
+      allow read: if resource.data.status != 'draft' || isAdmin();
+      allow create, update, delete: if isAdmin();
     }
 
     // 6. Leadership & Team (`/team/{slug}`)
     match /team/{slug} {
       allow read: if true;
-      allow create, update, delete: if isSignedIn();
+      allow create, update, delete: if isAdmin();
     }
 
     // 7. Gallery Media Vault (`/gallery/{id}`)
     match /gallery/{id} {
       allow read: if true;
-      allow create, update, delete: if isSignedIn();
+      allow create, update, delete: if isAdmin();
     }
 
     // 8. Site Configuration (`/settings/{docId}`)
     match /settings/{docId} {
       allow read: if true;
-      allow create, update, delete: if isSignedIn();
+      allow create, update, delete: if isAdmin();
     }
 
     // 9. Event Ticket Types (`/ticketTypes/{ticketTypeId}`)
     // Managed strictly server-side via Firebase Admin SDK to prevent client price/stock tampering
     match /ticketTypes/{ticketTypeId} {
-      allow read: if resource.data.status == 'active' || isSignedIn();
+      allow read: if resource.data.status == 'active' || isAdmin();
       allow write: if false;
     }
 
     // 10. Event Ticket Bookings (`/bookings/{bookingId}`)
-    // Strictly server-mediated via Next.js Route Handlers + Firebase Admin SDK
+    // Strictly server-mediated via Next.js Route Handlers + Firebase Admin SDK (contains customer PII & accessTokens)
     match /bookings/{bookingId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow read, write: if false;
     }
 
     // 11. Payments (`/payments/{paymentId}`)
-    // Managed strictly server-side via Firebase Admin SDK
+    // Strictly server-side via Firebase Admin SDK
     match /payments/{paymentId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow read, write: if false;
     }
 
     // 12. Issued Concert Tickets (`/tickets/{ticketId}`)
-    // Generated strictly server-side after verified payment
+    // Generated strictly server-side after verified payment; readable only by Admin listeners
     match /tickets/{ticketId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin();
       allow write: if false;
     }
 
     // 13. Uniqueness Locks (`/bookingLocks/{lockId}`)
-    // Enforces 1 ticket per mobile number and 1 ticket per email address atomically
+    // Strictly server-side via Firebase Admin SDK
     match /bookingLocks/{lockId} {
-      allow read: if isSignedIn();
+      allow read, write: if false;
+    }
+
+    // 14. Gate Scanner Accounts (`/scanners/{scannerId}`)
+    // Managed & readable by Admins; scanners authenticate strictly through backend API routes
+    match /scanners/{scannerId} {
+      allow read: if isAdmin();
       allow write: if false;
+    }
+
+    // 15. Gate Scan Audit Logs (`/scanLogs/{scanId}`)
+    // Appended strictly server-side during atomic QR verification; readable by Admins
+    match /scanLogs/{scanId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // 16. Admin Bulk Guest QR Batches (`/qrBatches/{batchId}`)
+    // Strictly server-side via Firebase Admin SDK
+    match /qrBatches/{batchId} {
+      allow read, write: if false;
     }
 
     match /{document=**} {

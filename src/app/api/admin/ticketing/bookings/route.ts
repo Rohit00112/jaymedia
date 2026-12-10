@@ -3,11 +3,15 @@ import { verifyAdminRequest } from '@/lib/backend/auth';
 import {
   TicketingError,
   approveManualBookingByAdmin,
+  cancelIndividualTicket,
   expireOrCancelBooking,
   getAdminTicketingOverview,
+  isQuotaFallbackActive,
   toPublicBookingSummary,
+  toPublicTicketRecord,
+  updateTicketGuestName,
 } from '@/lib/ticketing/repository';
-import { sendVerifiedTicketEmail } from '@/lib/email';
+import { sendVerifiedBookingTicketsEmail } from '@/lib/email';
 
 export async function GET(request: Request) {
   await connection();
@@ -25,8 +29,10 @@ export async function GET(request: Request) {
     const overview = await getAdminTicketingOverview(eventId);
     return NextResponse.json({
       bookings: overview.bookings,
+      ticketsByBooking: overview.ticketsByBooking,
       payments: overview.payments,
       metrics: overview.metrics,
+      storageMode: isQuotaFallbackActive() ? 'local_quota_fallback' : 'firestore',
     });
   } catch (err) {
     console.error('[GET /api/admin/ticketing/bookings Error]:', err);
@@ -50,15 +56,66 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}));
     const bookingId =
       typeof body?.bookingId === 'string' ? body.bookingId.trim() : '';
+    const ticketId =
+      typeof body?.ticketId === 'string' ? body.ticketId.trim() : '';
+    const guestName =
+      typeof body?.guestName === 'string' ? body.guestName.trim() : '';
     const action = typeof body?.action === 'string' ? body.action.trim() : '';
     const transactionReference =
       typeof body?.transactionReference === 'string'
         ? body.transactionReference.trim()
         : undefined;
 
-    if (!bookingId || !action) {
+    if (!action) {
       return NextResponse.json(
-        { error: 'bookingId and action are required.' },
+        { error: 'action is required.' },
+        { status: 400 }
+      );
+    }
+
+    if (action === 'cancel_ticket') {
+      if (!ticketId) {
+        return NextResponse.json(
+          { error: 'ticketId is required for cancel_ticket.' },
+          { status: 400 }
+        );
+      }
+      const updatedTicket = await cancelIndividualTicket(ticketId);
+      if (!updatedTicket) {
+        return NextResponse.json(
+          { error: 'Ticket not found.' },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        ticket: toPublicTicketRecord(updatedTicket),
+      });
+    }
+
+    if (action === 'update_guest_name') {
+      if (!ticketId || guestName.length < 2) {
+        return NextResponse.json(
+          { error: 'ticketId and a valid guestName are required.' },
+          { status: 400 }
+        );
+      }
+      const updatedTicket = await updateTicketGuestName(ticketId, guestName);
+      if (!updatedTicket) {
+        return NextResponse.json(
+          { error: 'Ticket not found.' },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        ticket: toPublicTicketRecord(updatedTicket),
+      });
+    }
+
+    if (!bookingId) {
+      return NextResponse.json(
+        { error: 'bookingId is required.' },
         { status: 400 }
       );
     }
@@ -68,12 +125,16 @@ export async function POST(request: Request) {
         bookingId,
         transactionReference,
       });
-      const emailResult = await sendVerifiedTicketEmail(confirmed.ticket);
+      const emailResult = await sendVerifiedBookingTicketsEmail(
+        confirmed.tickets,
+        confirmed.issuedWithTokens
+      );
 
       return NextResponse.json({
         success: true,
         booking: toPublicBookingSummary(confirmed.booking),
-        ticket: confirmed.ticket,
+        ticket: confirmed.ticket ? toPublicTicketRecord(confirmed.ticket) : null,
+        tickets: confirmed.tickets.map(toPublicTicketRecord),
         emailResult,
       });
     }

@@ -278,7 +278,8 @@ export default function ManualQrPayment({
                         Exact Amount to Pay
                       </span>
                       <span className="text-[11px] text-slate-500">
-                        1 &times; {booking.ticketType} Pass
+                        {booking.quantity} &times; {booking.ticketType} Pass
+                        {booking.quantity > 1 ? 'es' : ''}
                       </span>
                     </div>
                     <span className="font-mono text-3xl font-extrabold text-violet-700">

@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local ticketing fallback store during Firebase Spark quota exhaustion
+.jmm-local-ticketing-store.json
