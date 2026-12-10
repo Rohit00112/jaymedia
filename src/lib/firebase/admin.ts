@@ -57,7 +57,7 @@ export function getAdminAuth(): RestAuth {
     throw new Error('Firebase Admin App not available');
   }
   if (!authInstance) {
-    authInstance = new RestAuth(app.credentials.projectId);
+    authInstance = new RestAuth(app.credentials);
   }
   return authInstance;
 }

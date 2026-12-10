@@ -1,0 +1,44 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "jaymedia",
+  "account_id": "30910712451a8168e391ec9fa3807bee",
+  "main": ".open-next/worker.js",
+  "upload_source_maps": true,
+  "compatibility_date": "2026-11-24",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "routes": [
+    {
+      "pattern": "jaymediamanagement.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.jaymediamanagement.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "jmmevents.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.jmmevents.com",
+      "custom_domain": true
+    }
+  ]
+}

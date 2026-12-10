@@ -3032,9 +3032,10 @@ export async function verifyTicketQrScan(params: {
       .doc(scanId);
 
     return db.runTransaction(async (tx) => {
+      const bookingId = matchSnap.docs[0].data().bookingId;
       const bookingRef = db
         .collection(TICKETING_COLLECTIONS.BOOKINGS)
-        .doc(matchSnap.docs[0].get('bookingId') || '_none');
+        .doc(typeof bookingId === 'string' ? bookingId : '_none');
       const [freshTicketSnap, freshScannerSnap, freshBookingSnap] = await Promise.all([
         tx.get(ticketRef),
         tx.get(scannerRef),

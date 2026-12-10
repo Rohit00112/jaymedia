@@ -61,7 +61,7 @@ export function getTicketingAuth(): RestAuth {
     throw new Error('Firebase Admin SDK is not configured.');
   }
   if (!authInstance) {
-    authInstance = new RestAuth(app.credentials.projectId);
+    authInstance = new RestAuth(app.credentials);
   }
   return authInstance;
 }
