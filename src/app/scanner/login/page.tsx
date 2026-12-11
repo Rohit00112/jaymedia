@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -20,7 +20,7 @@ import { siteConfig } from '@/config/site';
 export default function ScannerLoginPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { loginWithCustomToken, logout } = useAuth();
+  const { user, loading: authLoading, loginWithCustomToken, logout } = useAuth();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -28,13 +28,48 @@ export default function ScannerLoginPage() {
   const [error, setError] = useState('');
 
   const codeParam = searchParams.get('code')?.trim() || '';
+  const consumedCodeRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
 
-  // Support one-click Admin-minted single-use mobile login links (/scanner/login?code=...)
   useEffect(() => {
-    if (!codeParam) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Auto-redirect already authenticated scanner staff directly to /scanner
+  useEffect(() => {
+    if (authLoading || !user || codeParam || consumedCodeRef.current) return;
     let active = true;
 
-    // Immediately strip launch code from browser URL history
+    (async () => {
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/scanner/me', {
+          headers: { Authorization: `Bearer ${idToken}` },
+          cache: 'no-store',
+        });
+        if (active && res.ok) {
+          router.replace('/scanner');
+        }
+      } catch {
+        // Stay on login screen if session is not a valid scanner
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [authLoading, user, codeParam, router]);
+
+  // Support one-click Admin-minted single-use mobile login links (/scanner/login?code=...)
+  // Uses consumedCodeRef so stripping ?code= via history.replaceState never cancels the in-flight exchange.
+  useEffect(() => {
+    if (!codeParam || consumedCodeRef.current === codeParam) return;
+    consumedCodeRef.current = codeParam;
+    const lockedCode = codeParam;
+
     if (typeof window !== 'undefined' && window.history?.replaceState) {
       window.history.replaceState({}, '', '/scanner/login');
     }
@@ -46,7 +81,7 @@ export default function ScannerLoginPage() {
         const exchangeRes = await fetch('/api/scanner/exchange-link', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: codeParam }),
+          body: JSON.stringify({ code: lockedCode }),
         });
         const exchangeData = await exchangeRes.json().catch(() => ({}));
         if (!exchangeRes.ok || !exchangeData?.customToken) {
@@ -66,11 +101,12 @@ export default function ScannerLoginPage() {
 
         const verifyRes = await fetch('/api/scanner/me', {
           headers: { Authorization: `Bearer ${idToken}` },
+          cache: 'no-store',
         });
         if (!verifyRes.ok) {
           const data = await verifyRes.json().catch(() => ({}));
           await logout();
-          if (active) {
+          if (mountedRef.current) {
             setError(
               typeof data?.error === 'string'
                 ? data.error
@@ -80,11 +116,11 @@ export default function ScannerLoginPage() {
           return;
         }
 
-        if (active) {
+        if (mountedRef.current) {
           router.replace('/scanner');
         }
       } catch (err: unknown) {
-        if (active) {
+        if (mountedRef.current) {
           setError(
             err instanceof Error
               ? err.message
@@ -92,15 +128,11 @@ export default function ScannerLoginPage() {
           );
         }
       } finally {
-        if (active) {
+        if (mountedRef.current) {
           setLoading(false);
         }
       }
     })();
-
-    return () => {
-      active = false;
-    };
   }, [codeParam, loginWithCustomToken, logout, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -137,6 +169,7 @@ export default function ScannerLoginPage() {
 
       const verifyRes = await fetch('/api/scanner/me', {
         headers: { Authorization: `Bearer ${idToken}` },
+        cache: 'no-store',
       });
       if (!verifyRes.ok) {
         const data = await verifyRes.json().catch(() => ({}));
@@ -149,7 +182,7 @@ export default function ScannerLoginPage() {
         return;
       }
 
-      router.push('/scanner');
+      router.replace('/scanner');
     } catch (err: unknown) {
       setError(
         err instanceof Error
@@ -192,21 +225,21 @@ export default function ScannerLoginPage() {
 
         <div className="relative max-w-md">
           <span className="eyebrow inline-flex items-center gap-2 text-gold">
-            <ScanLine className="h-3.5 w-3.5" />
+            <ScanLine className="h-3.5 w-3.5" aria-hidden="true" />
             Live Gate Control
           </span>
           <p className="display mt-5 text-left text-[clamp(2.2rem,3.5vw,3.1rem)] leading-[1.04] text-cream">
             Every pass verified{' '}
             <span className="text-gold">at the gate.</span>
           </p>
-          <p className="mt-5 text-left text-sm leading-relaxed text-cream/70">
+          <p className="mt-5 text-left text-sm leading-relaxed text-cream/75">
             Atomic QR check-in across all entry lanes so duplicate or cancelled
             passes are stopped in real time.
           </p>
         </div>
 
-        <div className="relative flex items-center justify-between border-t border-cream/15 pt-5 font-mono text-[10px] uppercase tracking-[0.16em] text-cream/55">
-          <span>Itahari Stadium • Jay Media</span>
+        <div className="relative flex items-center justify-between border-t border-cream/15 pt-5 font-mono text-[10px] uppercase tracking-[0.16em] text-cream/65">
+          <span>Itahari Stadium | Jay Media</span>
           <span>Real-Time Firestore Sync</span>
         </div>
       </div>
@@ -226,7 +259,7 @@ export default function ScannerLoginPage() {
                 priority
               />
             </Link>
-            <span className="rounded-full border border-forest/20 bg-accent-soft px-2.5 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.14em] text-forest">
+            <span className="rounded border border-forest/20 bg-accent-soft px-2.5 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.14em] text-forest">
               Gate Staff
             </span>
           </div>
@@ -239,17 +272,23 @@ export default function ScannerLoginPage() {
             Staff scanner sign in.
           </h1>
           <p className="mt-2.5 text-left text-sm leading-relaxed text-muted">
-            Sign in with your <strong className="font-semibold text-ink">Scanner ID</strong>{' '}
-            (<code className="rounded bg-paper-deep px-1.5 py-0.5 font-mono text-xs text-forest">SCN-...</code>),{' '}
-            staff email, or an Admin mobile launch link.
+            Sign in with your{' '}
+            <strong className="font-semibold text-ink">Scanner ID</strong> (
+            <code className="rounded bg-paper-deep px-1.5 py-0.5 font-mono text-xs text-forest">
+              SCN-...
+            </code>
+            ), staff email, or an Admin mobile launch link.
           </p>
 
           {error && (
             <div
               role="alert"
-              className="mt-5 flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs leading-relaxed text-rose-800"
+              className="mt-5 flex items-start gap-3 rounded-lg border border-rose-200 bg-rose-50 p-3.5 text-xs leading-relaxed text-rose-800"
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <AlertCircle
+                className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
+                aria-hidden="true"
+              />
               <span>{error}</span>
             </div>
           )}
@@ -263,7 +302,10 @@ export default function ScannerLoginPage() {
                 Scanner ID or Staff Email
               </label>
               <div className="relative">
-                <UserCheck className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
+                <UserCheck
+                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                  aria-hidden="true"
+                />
                 <input
                   id="scanner-identifier"
                   type="text"
@@ -272,7 +314,7 @@ export default function ScannerLoginPage() {
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   placeholder="SCN-3BABEB or gate1@jaymedia.com"
-                  className="w-full rounded-xl border border-line bg-card py-3 pl-10 pr-4 text-sm text-ink transition-colors placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/15"
+                  className="w-full rounded-lg border border-line bg-card py-3 pl-10 pr-4 text-sm text-ink transition-colors placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/15"
                 />
               </div>
             </div>
@@ -285,7 +327,10 @@ export default function ScannerLoginPage() {
                 Password
               </label>
               <div className="relative">
-                <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
+                <Lock
+                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint"
+                  aria-hidden="true"
+                />
                 <input
                   id="scanner-password"
                   type="password"
@@ -293,8 +338,8 @@ export default function ScannerLoginPage() {
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full rounded-xl border border-line bg-card py-3 pl-10 pr-4 text-sm text-ink transition-colors placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/15"
+                  placeholder="Enter password"
+                  className="w-full rounded-lg border border-line bg-card py-3 pl-10 pr-4 text-sm text-ink transition-colors placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/15"
                 />
               </div>
             </div>
@@ -302,17 +347,17 @@ export default function ScannerLoginPage() {
             <button
               type="submit"
               disabled={loading}
-              className="btn btn-primary w-full rounded-xl py-3 text-sm font-semibold shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+              className="btn btn-primary w-full cursor-pointer rounded-lg py-3 text-sm font-semibold shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   Signing in to gate terminal...
                 </>
               ) : (
                 <>
                   Open Gate Scanner
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </>
               )}
             </button>
@@ -322,7 +367,7 @@ export default function ScannerLoginPage() {
             href="/"
             className="mt-7 inline-flex items-center gap-2 text-xs font-medium text-muted transition-colors hover:text-ink"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             Return to Jay Media website
           </Link>
         </div>

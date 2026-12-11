@@ -3,6 +3,7 @@ import { verifyAdminRequest } from '@/lib/backend/auth';
 import { isValidEntityId } from '@/lib/security/sanitize';
 import {
   TicketingError,
+  cancelIndividualTicket,
   cancelQrBatch,
   deleteQrBatch,
   generateBulkGuestQrBatch,
@@ -114,11 +115,45 @@ export async function PATCH(request: Request) {
     const body = await request.json().catch(() => ({}));
     const batchId =
       typeof body?.batchId === 'string' ? body.batchId.trim() : '';
+    const ticketId =
+      typeof body?.ticketId === 'string' ? body.ticketId.trim() : '';
     const action = typeof body?.action === 'string' ? body.action.trim() : '';
 
-    if (!batchId || action !== 'cancel_batch') {
+    if (!batchId || !isValidEntityId(batchId)) {
       return NextResponse.json(
-        { error: 'batchId and action="cancel_batch" are required.' },
+        { error: 'A valid batchId is required.' },
+        { status: 400 }
+      );
+    }
+
+    if (action === 'cancel_ticket') {
+      if (!ticketId || !isValidEntityId(ticketId)) {
+        return NextResponse.json(
+          { error: 'A valid ticketId is required for cancel_ticket.' },
+          { status: 400 }
+        );
+      }
+      const batchTickets = await getQrBatchTickets(batchId);
+      const belongs = batchTickets.some((t) => t.ticketId === ticketId);
+      if (!belongs) {
+        return NextResponse.json(
+          { error: 'Ticket does not belong to this batch.' },
+          { status: 404 }
+        );
+      }
+      const updated = await cancelIndividualTicket(ticketId);
+      if (!updated) {
+        return NextResponse.json({ error: 'Ticket not found.' }, { status: 404 });
+      }
+      return NextResponse.json({
+        success: true,
+        ticket: toPublicTicketRecord(updated),
+      });
+    }
+
+    if (action !== 'cancel_batch') {
+      return NextResponse.json(
+        { error: 'Supported actions are "cancel_batch" and "cancel_ticket".' },
         { status: 400 }
       );
     }
@@ -159,9 +194,9 @@ export async function DELETE(request: Request) {
       typeof body?.batchId === 'string' ? body.batchId.trim() : '';
     const batchId = queryBatchId || bodyBatchId;
 
-    if (!batchId) {
+    if (!batchId || !isValidEntityId(batchId)) {
       return NextResponse.json(
-        { error: 'batchId is required.' },
+        { error: 'A valid batchId is required.' },
         { status: 400 }
       );
     }

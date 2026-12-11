@@ -86,7 +86,9 @@ export async function GET(
       );
     }
 
-    const pdfBytes = await generateConcertBookingPdf(tickets);
+    const pdfBytes = await generateConcertBookingPdf(tickets, undefined, {
+      assetBaseUrl: new URL(request.url).origin,
+    });
     const safeBookingId = sanitizeHeaderFilename(booking.bookingId, 'BOOKING');
 
     return new Response(Buffer.from(pdfBytes), {

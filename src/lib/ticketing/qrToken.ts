@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { normalizeFirebasePrivateKey } from '@/lib/firebase/rest-admin';
 
 const globalQrCrypto = globalThis as typeof globalThis & {
   __jmmDevEphemeralSecret?: string;
@@ -26,16 +27,35 @@ function getRawEncryptionSecret(): string {
   return globalQrCrypto.__jmmDevEphemeralSecret;
 }
 
-function deriveHmacV2Key(): Buffer {
-  const secret = getRawEncryptionSecret();
+function getAlternateFirebasePrivateKeySecrets(): string[] {
+  if (process.env.TICKET_TOKEN_SECRET?.trim()) {
+    return [];
+  }
+  const raw = process.env.FIREBASE_PRIVATE_KEY?.trim();
+  if (!raw) return [];
+
+  const alternates = new Set<string>();
+  const normalized = normalizeFirebasePrivateKey(raw);
+  if (normalized && normalized !== raw) {
+    alternates.add(normalized);
+  }
+  const escapedNewlines = (normalized || raw).replace(/\n/g, '\\n');
+  if (escapedNewlines && escapedNewlines !== raw) {
+    alternates.add(escapedNewlines);
+  }
+  return Array.from(alternates);
+}
+
+function deriveHmacV2Key(secretOverride?: string): Buffer {
+  const secret = secretOverride ?? getRawEncryptionSecret();
   return crypto
     .createHmac('sha256', secret)
     .update('jmm-aes256-gcm-qr-token-v2')
     .digest();
 }
 
-function deriveLegacySha256Key(): Buffer {
-  const secret = getRawEncryptionSecret();
+function deriveLegacySha256Key(secretOverride?: string): Buffer {
+  const secret = secretOverride ?? getRawEncryptionSecret();
   return crypto.createHash('sha256').update(secret).digest();
 }
 
@@ -124,7 +144,7 @@ function decryptWithKey(
 
 /**
  * Decrypts a stored AES-256-GCM encrypted QR token on the server.
- * Supports both new `v2:` (HMAC-derived) payloads and legacy SHA-256 payloads cleanly.
+ * Supports `v2:` (HMAC-derived), normalized FIREBASE_PRIVATE_KEY fallback, and legacy SHA-256 payloads.
  */
 export function decryptQrTokenFromStorage(encryptedPayload: string): string {
   const isV2 = encryptedPayload.startsWith('v2:');
@@ -138,13 +158,46 @@ export function decryptQrTokenFromStorage(encryptedPayload: string): string {
   const tag = Buffer.from(tagB64, 'base64url');
   const data = Buffer.from(dataB64, 'base64url');
 
-  if (isV2) {
-    return decryptWithKey(iv, tag, data, deriveHmacV2Key());
-  }
+  const altSecrets = getAlternateFirebasePrivateKeySecrets();
+  const candidates: Buffer[] = isV2
+    ? [
+        deriveHmacV2Key(),
+        ...altSecrets.map((s) => deriveHmacV2Key(s)),
+      ]
+    : [
+        deriveHmacV2Key(),
+        deriveLegacySha256Key(),
+        ...altSecrets.flatMap((s) => [
+          deriveHmacV2Key(s),
+          deriveLegacySha256Key(s),
+        ]),
+      ];
 
-  try {
-    return decryptWithKey(iv, tag, data, deriveHmacV2Key());
-  } catch {
-    return decryptWithKey(iv, tag, data, deriveLegacySha256Key());
+  let lastError: unknown;
+  for (const key of candidates) {
+    try {
+      return decryptWithKey(iv, tag, data, key);
+    } catch (err) {
+      lastError = err;
+    }
   }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Unable to decrypt stored QR token.');
+}
+
+/**
+ * Verifies that a decrypted raw QR token matches the ticket's stored SHA-256 hash
+ * in constant time before embedding it into a PDF, PNG, or CSV export.
+ */
+export function verifyDecryptedQrTokenIntegrity(
+  rawToken: string,
+  expectedHash?: string | null
+): boolean {
+  if (!expectedHash) return true;
+  const computed = hashQrToken(rawToken);
+  const a = Buffer.from(computed, 'utf8');
+  const b = Buffer.from(expectedHash.trim().toLowerCase(), 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }

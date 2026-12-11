@@ -105,10 +105,9 @@ service cloud.firestore {
     }
 
     // 12. Issued Concert Tickets (`/tickets/{ticketId}`)
-    // Generated strictly server-side after verified payment; readable only by Admin listeners
+    // Strictly server-side via Firebase Admin SDK (contains encrypted/hashed QR tokens)
     match /tickets/{ticketId} {
-      allow read: if isAdmin();
-      allow write: if false;
+      allow read, write: if false;
     }
 
     // 13. Uniqueness Locks (`/bookingLocks/{lockId}`)
@@ -135,6 +134,19 @@ service cloud.firestore {
     // Strictly server-side via Firebase Admin SDK
     match /qrBatches/{batchId} {
       allow read, write: if false;
+    }
+
+    // 17. One-Time Scanner Quick-Login Launch Links (`/scannerLaunchLinks/{codeHash}`)
+    // Strictly server-side via Firebase Admin SDK (atomic single-use consumption)
+    match /scannerLaunchLinks/{codeHash} {
+      allow read, write: if false;
+    }
+
+    // 18. Real-Time Gate Monitoring Summary (`/monitoringStats/{eventId}`)
+    // Compact single-doc live push signal for Admin Gate Monitoring (no PII or secrets)
+    match /monitoringStats/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /{document=**} {

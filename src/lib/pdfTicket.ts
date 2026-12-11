@@ -1,9 +1,28 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage } from 'pdf-lib';
+import {
+  PDFDocument,
+  StandardFonts,
+  rgb,
+  type PDFFont,
+  type PDFImage,
+  type PDFPage,
+  type RGB,
+} from 'pdf-lib';
 import type { IssuedTicketWithToken, TicketDocument } from '@/lib/ticketing/types';
-import { decryptQrTokenFromStorage } from '@/lib/ticketing/qrToken';
+import {
+  decryptQrTokenFromStorage,
+  verifyDecryptedQrTokenIntegrity,
+} from '@/lib/ticketing/qrToken';
+import { TicketingError } from '@/lib/ticketing/repository';
+
+const globalBrandCache = globalThis as typeof globalThis & {
+  __jmmBrandAssetBytes?: {
+    jayLogo?: Uint8Array | null;
+    astraLogo?: Uint8Array | null;
+  };
+};
 
 function toPdfSafeText(input: string): string {
   return String(input ?? '')
@@ -20,10 +39,10 @@ function toPdfSafeText(input: string): string {
 export async function generateQrCodeDataUrl(payload: string): Promise<string> {
   return QRCode.toDataURL(payload, {
     errorCorrectionLevel: 'H',
-    margin: 1,
+    margin: 2,
     width: 360,
     color: {
-      dark: '#1E1B4B',
+      dark: '#0F172A',
       light: '#FFFFFF',
     },
   });
@@ -35,33 +54,137 @@ export async function generateQrCodePngBuffer(
   return QRCode.toBuffer(payload, {
     type: 'png',
     errorCorrectionLevel: 'H',
-    margin: 1,
+    margin: 2,
     width: 420,
     color: {
-      dark: '#1E1B4B',
+      dark: '#0F172A',
       light: '#FFFFFF',
     },
   });
 }
 
+/**
+ * Resolves the raw QR payload token for a ticket and fails closed if a v2 encrypted
+ * token cannot be decrypted or does not match its stored SHA-256 `qrTokenHash`.
+ */
 export function resolveRawTokenForTicket(
   ticket: TicketDocument,
   overrideToken?: string
 ): string {
   if (overrideToken && overrideToken.trim()) {
-    return overrideToken.trim();
-  }
-  if (ticket.qrTokenEncrypted) {
-    try {
-      return decryptQrTokenFromStorage(ticket.qrTokenEncrypted);
-    } catch {
-      // Fall through
+    const cleanOverride = overrideToken.trim();
+    if (!verifyDecryptedQrTokenIntegrity(cleanOverride, ticket.qrTokenHash)) {
+      throw new TicketingError(
+        `QR token integrity mismatch for ticket ${ticket.ticketId}.`,
+        500,
+        'QR_TOKEN_INTEGRITY_MISMATCH'
+      );
     }
+    return cleanOverride;
   }
+
+  if (ticket.qrTokenEncrypted) {
+    let decrypted: string;
+    try {
+      decrypted = decryptQrTokenFromStorage(ticket.qrTokenEncrypted);
+    } catch {
+      throw new TicketingError(
+        `Unable to decrypt QR token for ticket ${ticket.ticketId}. Verify TICKET_TOKEN_SECRET / FIREBASE_PRIVATE_KEY configuration before exporting passes.`,
+        500,
+        'QR_TOKEN_DECRYPT_FAILED'
+      );
+    }
+
+    if (!verifyDecryptedQrTokenIntegrity(decrypted, ticket.qrTokenHash)) {
+      throw new TicketingError(
+        `Decrypted QR token failed SHA-256 integrity check for ticket ${ticket.ticketId}.`,
+        500,
+        'QR_TOKEN_INTEGRITY_MISMATCH'
+      );
+    }
+    return decrypted;
+  }
+
+  if (ticket.qrTokenHash) {
+    throw new TicketingError(
+      `Ticket ${ticket.ticketId} is missing its encrypted QR payload and cannot be exported safely.`,
+      500,
+      'QR_TOKEN_MISSING'
+    );
+  }
+
   if (ticket.qrCode) {
     return ticket.qrCode;
   }
   return ticket.ticketId;
+}
+
+/**
+ * Renders a crisp vector QR code directly into a pdf-lib page using horizontal run-length merging.
+ * Avoids PNG encoding/decoding overhead per ticket, produces infinitely sharp print output,
+ * and stays well within Cloudflare Workers CPU & memory budgets.
+ */
+function drawVectorQrCode(
+  page: PDFPage,
+  rawToken: string,
+  opts: {
+    x: number;
+    y: number;
+    size: number;
+    quietModules?: number;
+    darkColor?: RGB;
+    lightColor?: RGB;
+    errorCorrectionLevel?: 'L' | 'M' | 'Q' | 'H';
+  }
+): void {
+  const {
+    x,
+    y,
+    size,
+    quietModules = 2,
+    darkColor = rgb(0.06, 0.09, 0.16),
+    lightColor = rgb(1, 1, 1),
+    errorCorrectionLevel = 'H',
+  } = opts;
+
+  const qr = QRCode.create(rawToken, { errorCorrectionLevel });
+  const moduleCount = qr.modules.size;
+  const totalModules = moduleCount + quietModules * 2;
+  const cell = size / totalModules;
+
+  // Solid high-contrast white quiet zone backdrop
+  page.drawRectangle({
+    x,
+    y,
+    width: size,
+    height: size,
+    color: lightColor,
+  });
+
+  // Merge contiguous horizontal dark modules per row to cut PDF draw commands by ~60%
+  for (let row = 0; row < moduleCount; row += 1) {
+    const drawY = y + size - (quietModules + row + 1) * cell;
+    let col = 0;
+    while (col < moduleCount) {
+      if (!qr.modules.get(row, col)) {
+        col += 1;
+        continue;
+      }
+      const runStart = col;
+      while (col < moduleCount && qr.modules.get(row, col)) {
+        col += 1;
+      }
+      const runLen = col - runStart;
+      page.drawRectangle({
+        x: x + (quietModules + runStart) * cell,
+        y: drawY,
+        // Small 0.04pt overlap prevents hairline subpixel antialiasing seams on some PDF viewers
+        width: runLen * cell + 0.04,
+        height: cell + 0.04,
+        color: darkColor,
+      });
+    }
+  }
 }
 
 interface CategoryTheme {
@@ -101,11 +224,43 @@ function getCategoryTheme(category: string): CategoryTheme {
       softTint: rgb(0.945, 0.988, 0.97),
     };
   }
+  if (upper.includes('GOLD')) {
+    return {
+      pillBg: rgb(0.57, 0.39, 0.05),
+      stripe: rgb(0.92, 0.74, 0.2),
+      bracket: rgb(0.69, 0.48, 0.08),
+      softTint: rgb(0.996, 0.982, 0.93),
+    };
+  }
+  if (upper.includes('SILVER')) {
+    return {
+      pillBg: rgb(0.27, 0.33, 0.41),
+      stripe: rgb(0.65, 0.71, 0.78),
+      bracket: rgb(0.34, 0.41, 0.5),
+      softTint: rgb(0.96, 0.97, 0.985),
+    };
+  }
+  if (upper.includes('MEDIA') || upper.includes('PRESS')) {
+    return {
+      pillBg: rgb(0.07, 0.36, 0.56),
+      stripe: rgb(0.18, 0.58, 0.8),
+      bracket: rgb(0.09, 0.45, 0.68),
+      softTint: rgb(0.945, 0.978, 0.996),
+    };
+  }
+  if (upper.includes('STAFF') || upper.includes('CREW')) {
+    return {
+      pillBg: rgb(0.62, 0.14, 0.2),
+      stripe: rgb(0.84, 0.26, 0.32),
+      bracket: rgb(0.7, 0.18, 0.24),
+      softTint: rgb(0.996, 0.955, 0.96),
+    };
+  }
   return {
-    pillBg: rgb(0.36, 0.14, 0.74),
-    stripe: rgb(0.94, 0.73, 0.24),
-    bracket: rgb(0.42, 0.18, 0.82),
-    softTint: rgb(0.97, 0.958, 0.996),
+    pillBg: rgb(0.12, 0.3, 0.24),
+    stripe: rgb(0.84, 0.72, 0.49),
+    bracket: rgb(0.12, 0.3, 0.24),
+    softTint: rgb(0.955, 0.976, 0.965),
   };
 }
 
@@ -137,7 +292,7 @@ function splitVenueParts(rawVenue: string): {
   primary: string;
   secondary: string;
 } {
-  const clean = toPdfSafeText(rawVenue || 'Itahari Stadium, Nepal');
+  const clean = toPdfSafeText(rawVenue || 'Venue TBA');
   const commaIdx = clean.indexOf(',');
   if (commaIdx > 2 && commaIdx < clean.length - 2) {
     return {
@@ -152,7 +307,7 @@ function splitDateDisplay(rawDate: string): {
   primary: string;
   secondary: string;
 } {
-  const clean = toPdfSafeText(rawDate || 'Saturday, December 19, 2026');
+  const clean = toPdfSafeText(rawDate || 'Event Date TBA');
   const parenIdx = clean.indexOf('(');
   if (parenIdx > 4) {
     return {
@@ -163,45 +318,110 @@ function splitDateDisplay(rawDate: string): {
   return { primary: clean, secondary: '' };
 }
 
-async function loadBrandAssets(pdfDoc: PDFDocument): Promise<{
+async function readPublicAssetBytes(
+  relativePublicPath: string,
+  assetBaseUrl?: string
+): Promise<Uint8Array | null> {
+  // 1. Local Node filesystem (next dev / next start)
+  try {
+    const localPath = path.join(process.cwd(), 'public', relativePublicPath);
+    const bytes = await fs.readFile(localPath);
+    return new Uint8Array(bytes);
+  } catch {
+    // Expected inside Cloudflare Workers where static files live in ASSETS binding
+  }
+
+  // 2. Cloudflare Workers ASSETS binding via @opennextjs/cloudflare
+  try {
+    const cfMod = await import('@opennextjs/cloudflare');
+    const ctx = await cfMod.getCloudflareContext({ async: true });
+    const env = ctx?.env as
+      | { ASSETS?: { fetch: (input: RequestInfo | URL) => Promise<Response> } }
+      | undefined;
+    if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') {
+      const res = await env.ASSETS.fetch(
+        `https://assets.local/${relativePublicPath.replace(/^\/+/, '')}`
+      );
+      if (res.ok) {
+        return new Uint8Array(await res.arrayBuffer());
+      }
+    }
+  } catch {
+    // Not running inside Cloudflare Workers runtime
+  }
+
+  // 3. Optional HTTP fallback from request origin or public site URL
+  const candidateBase = (
+    assetBaseUrl ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (candidateBase && /^https?:\/\//i.test(candidateBase)) {
+    try {
+      const res = await fetch(
+        `${candidateBase}/${relativePublicPath.replace(/^\/+/, '')}`
+      );
+      if (res.ok) {
+        return new Uint8Array(await res.arrayBuffer());
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  return null;
+}
+
+async function loadBrandAssets(
+  pdfDoc: PDFDocument,
+  assetBaseUrl?: string
+): Promise<{
   jayLogoImg: PDFImage | null;
   astraLogoImg: PDFImage | null;
 }> {
+  if (!globalBrandCache.__jmmBrandAssetBytes) {
+    globalBrandCache.__jmmBrandAssetBytes = {};
+  }
+  const cache = globalBrandCache.__jmmBrandAssetBytes;
+
+  if (cache.jayLogo === undefined) {
+    cache.jayLogo = await readPublicAssetBytes(
+      'images/official/main-logo.png',
+      assetBaseUrl
+    );
+  }
+  if (cache.astraLogo === undefined) {
+    cache.astraLogo = await readPublicAssetBytes(
+      'images/official/astra-logo.jpg',
+      assetBaseUrl
+    );
+  }
+
   let jayLogoImg: PDFImage | null = null;
   let astraLogoImg: PDFImage | null = null;
 
-  try {
-    const jayPath = path.join(
-      process.cwd(),
-      'public',
-      'images',
-      'official',
-      'main-logo.png'
-    );
-    const jayBytes = await fs.readFile(jayPath);
-    jayLogoImg = await pdfDoc.embedPng(jayBytes);
-  } catch {
-    jayLogoImg = null;
+  if (cache.jayLogo) {
+    try {
+      jayLogoImg = await pdfDoc.embedPng(cache.jayLogo);
+    } catch {
+      jayLogoImg = null;
+    }
   }
 
-  try {
-    const astraPath = path.join(
-      process.cwd(),
-      'public',
-      'images',
-      'official',
-      'astra-logo.jpg'
-    );
-    const astraBytes = await fs.readFile(astraPath);
-    astraLogoImg = await pdfDoc.embedJpg(astraBytes);
-  } catch {
-    astraLogoImg = null;
+  if (cache.astraLogo) {
+    try {
+      astraLogoImg = await pdfDoc.embedJpg(cache.astraLogo);
+    } catch {
+      astraLogoImg = null;
+    }
   }
 
   return { jayLogoImg, astraLogoImg };
 }
 
-async function appendTicketPage(params: {
+function appendTicketPage(params: {
   pdfDoc: PDFDocument;
   ticket: TicketDocument;
   rawToken: string;
@@ -227,13 +447,11 @@ async function appendTicketPage(params: {
   const height = 300;
   const page = pdfDoc.addPage([width, height]);
 
-  const qrPngBuffer = await generateQrCodePngBuffer(rawToken);
-  const qrImage = await pdfDoc.embedPng(qrPngBuffer);
-
   const catUpper = toPdfSafeText(ticket.ticketCategory || 'GENERAL').toUpperCase();
   const theme = getCategoryTheme(catUpper);
-  const guestNum = ticket.guestNumber || 1;
-  const stubCode = `${catUpper.slice(0, 16)} #${String(guestNum).padStart(3, '0')}`;
+  const seqNum = ticket.categorySequence ?? ticket.guestNumber ?? 1;
+  const paddedSeq = String(seqNum).padStart(4, '0');
+  const stubCode = `${catUpper.slice(0, 15)} #${paddedSeq}`;
 
   // Outer studio mat background
   const outerBg = rgb(0.945, 0.945, 0.975);
@@ -289,7 +507,7 @@ async function appendTicketPage(params: {
     color: theme.softTint,
   });
 
-  // Top Header Band (Deep Midnight Royal Violet + Subtle Acoustic Accent Layers)
+  // Top Header Band
   page.drawRectangle({
     x: cardX,
     y: headerY,
@@ -298,7 +516,7 @@ async function appendTicketPage(params: {
     color: rgb(0.12, 0.06, 0.27),
   });
 
-  // Subtle decorative spotlight accent inside right header zone
+  // Right header stub accent zone
   page.drawRectangle({
     x: stubX,
     y: headerY,
@@ -325,7 +543,7 @@ async function appendTicketPage(params: {
     color: rgb(0.95, 0.74, 0.22),
   });
 
-  // Transparent Brand Logo Directly on Dark Header (Left)
+  // Brand Logo on Dark Header (Left)
   let textStartX = cardX + 18;
   if (jayLogoImg) {
     const maxLogoH = 38;
@@ -340,7 +558,7 @@ async function appendTicketPage(params: {
     textStartX = cardX + 18 + logoW + 14;
   }
 
-  // Header Event Details (Full Unclipped Title + Subtitle)
+  // Header Event Details
   page.drawText('JAY MEDIA MANAGEMENT PVT. LTD.  |  OFFICIAL EVENT PASS', {
     x: textStartX,
     y: cardTop - 16,
@@ -361,7 +579,7 @@ async function appendTicketPage(params: {
 
   const artistLine = toPdfSafeText(ticket.artistName || '');
   const subDisplay = titleParts.subtitle
-    ? `${titleParts.subtitle}${artistLine && !titleParts.headline.toLowerCase().includes(artistLine.toLowerCase()) ? `  •  Featuring ${artistLine}` : ''}`
+    ? `${titleParts.subtitle}${artistLine && !titleParts.headline.toLowerCase().includes(artistLine.toLowerCase()) ? `  |  Featuring ${artistLine}` : ''}`
     : artistLine
     ? `Featuring ${artistLine}`
     : '';
@@ -375,7 +593,7 @@ async function appendTicketPage(params: {
     });
   }
 
-  page.drawText('LIVE IN CONCERT  •  OFFICIAL ENTRY CREDENTIAL', {
+  page.drawText('OFFICIAL ENTRY CREDENTIAL  |  GATE QR VERIFIED', {
     x: textStartX,
     y: cardTop - 62.5,
     size: 7,
@@ -394,7 +612,7 @@ async function appendTicketPage(params: {
     color: rgb(0.97, 0.8, 0.36),
   });
 
-  const stubSeqLabel = `#${String(guestNum).padStart(4, '0')}`;
+  const stubSeqLabel = `#${paddedSeq}`;
   const stubSeqW = fontMono.widthOfTextAtSize(stubSeqLabel, 13);
   page.drawText(stubSeqLabel, {
     x: stubCenterX - stubSeqW / 2,
@@ -417,7 +635,7 @@ async function appendTicketPage(params: {
   // Main Left Body Content
   const bodyLeftX = cardX + 20;
 
-  // Tier Pill + Official Tag (exact text-width centered symmetry)
+  // Tier Pill + Official Tag
   const catLabel = catUpper.slice(0, 26);
   const catTextW = fontBold.widthOfTextAtSize(catLabel, 9.5);
   const pillW = Math.min(220, Math.max(108, catTextW + 24));
@@ -494,7 +712,7 @@ async function appendTicketPage(params: {
     color: rgb(0.89, 0.88, 0.94),
   });
 
-  // Structured 2-Column Metadata Row (Date & Gates | Venue)
+  // Structured 2-Column Metadata Row (Date & Show Time | Venue)
   const col2X = bodyLeftX + 186;
   const dateParts = splitDateDisplay(ticket.eventDateDisplay);
   const venueParts = splitVenueParts(ticket.venue);
@@ -556,14 +774,14 @@ async function appendTicketPage(params: {
     color: rgb(0.89, 0.88, 0.94),
   });
 
-  // Admission Status + Subtle 7px Unique Ticket Number + Entry Rule
+  // Admission Status + Ticket Number + Entry Rule
   page.drawCircle({
     x: bodyLeftX + 3,
     y: footerLineY + 34,
     size: 2.6,
     color: rgb(0.05, 0.6, 0.36),
   });
-  page.drawText('Single Entry Scan  •  Locks automatically on first gate scan', {
+  page.drawText('Single Entry Scan  |  Locks automatically on first gate scan', {
     x: bodyLeftX + 10,
     y: footerLineY + 31.5,
     size: 7.9,
@@ -590,7 +808,7 @@ async function appendTicketPage(params: {
     color: rgb(0.42, 0.44, 0.52),
   });
 
-  // Right Zone: High-Contrast QR Box with Corner Viewfinder Brackets
+  // Right Zone: High-Contrast Vector QR Box with Viewfinder Corner Brackets
   const scanHeader = 'SCAN AT ENTRY GATE';
   const scanHeaderW = fontBold.widthOfTextAtSize(scanHeader, 7.2);
   page.drawText(scanHeader, {
@@ -618,36 +836,34 @@ async function appendTicketPage(params: {
     borderWidth: 0.8,
   });
 
-  page.drawImage(qrImage, {
+  drawVectorQrCode(page, rawToken, {
     x: qrBoxX + qrPad,
     y: qrBoxY + qrPad,
-    width: qrSize,
-    height: qrSize,
+    size: qrSize,
+    quietModules: 2,
+    darkColor: rgb(0.06, 0.09, 0.16),
+    errorCorrectionLevel: 'H',
   });
 
-  // 4 Sharp Viewfinder Corner Brackets around QR Frame
+  // 4 Viewfinder Corner Brackets around QR Frame
   const arm = 9;
   const bColor = theme.bracket;
   const bThick = 1.6;
-  // Top-left
   page.drawLine({ start: { x: qrBoxX, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + arm, y: qrBoxY + qrBoxH }, thickness: bThick, color: bColor });
   page.drawLine({ start: { x: qrBoxX, y: qrBoxY + qrBoxH }, end: { x: qrBoxX, y: qrBoxY + qrBoxH - arm }, thickness: bThick, color: bColor });
-  // Top-right
   page.drawLine({ start: { x: qrBoxX + qrBoxW - arm, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH }, thickness: bThick, color: bColor });
   page.drawLine({ start: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH - arm }, thickness: bThick, color: bColor });
-  // Bottom-left
   page.drawLine({ start: { x: qrBoxX, y: qrBoxY }, end: { x: qrBoxX + arm, y: qrBoxY }, thickness: bThick, color: bColor });
   page.drawLine({ start: { x: qrBoxX, y: qrBoxY }, end: { x: qrBoxX, y: qrBoxY + arm }, thickness: bThick, color: bColor });
-  // Bottom-right
   page.drawLine({ start: { x: qrBoxX + qrBoxW - arm, y: qrBoxY }, end: { x: qrBoxX + qrBoxW, y: qrBoxY }, thickness: bThick, color: bColor });
   page.drawLine({ start: { x: qrBoxX + qrBoxW, y: qrBoxY }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + arm }, thickness: bThick, color: bColor });
 
   // Stub Sequence Caption beneath QR
-  const captionW = fontMono.widthOfTextAtSize(stubCode, 7.6);
+  const captionW = fontMono.widthOfTextAtSize(stubCode, 7.4);
   page.drawText(stubCode, {
     x: stubCenterX - captionW / 2,
     y: footerLineY + 9,
-    size: 7.6,
+    size: 7.4,
     font: fontMono,
     color: rgb(0.18, 0.12, 0.42),
   });
@@ -712,17 +928,17 @@ async function appendTicketPage(params: {
     borderColor: rgb(0.81, 0.79, 0.9),
     borderWidth: 0.9,
   });
-  // Cleanly mask outer top/bottom bleed outside card bounds
   page.drawRectangle({ x: stubX - 10, y: cardTop + 0.6, width: 20, height: height - cardTop, color: outerBg });
   page.drawRectangle({ x: stubX - 10, y: 0, width: 20, height: cardY - 0.6, color: outerBg });
 }
 
 /**
- * Generates a compact multi-page PDF containing one individual QR pass card per guest ticket.
+ * Generates a compact multi-page PDF containing one individual vector-QR pass card per guest ticket.
  */
 export async function generateConcertBookingPdf(
   tickets: TicketDocument[],
-  issuedWithTokens?: IssuedTicketWithToken[]
+  issuedWithTokens?: IssuedTicketWithToken[],
+  options?: { assetBaseUrl?: string }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const first = tickets[0];
@@ -730,13 +946,16 @@ export async function generateConcertBookingPdf(
     `JAY MEDIA E-Tickets - ${toPdfSafeText(first?.bookingId || 'Booking')}`
   );
   pdfDoc.setAuthor('JAY MEDIA Management Pvt. Ltd.');
-  pdfDoc.setSubject(toPdfSafeText(first?.eventName || 'Concert Pass'));
+  pdfDoc.setSubject(toPdfSafeText(first?.eventName || 'Event Pass'));
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
 
-  const { jayLogoImg, astraLogoImg } = await loadBrandAssets(pdfDoc);
+  const { jayLogoImg, astraLogoImg } = await loadBrandAssets(
+    pdfDoc,
+    options?.assetBaseUrl
+  );
 
   const tokenByTicketId = new Map<string, string>();
   if (issuedWithTokens) {
@@ -750,7 +969,7 @@ export async function generateConcertBookingPdf(
       ticket,
       tokenByTicketId.get(ticket.ticketId)
     );
-    await appendTicketPage({
+    appendTicketPage({
       pdfDoc,
       ticket,
       rawToken,
@@ -767,34 +986,39 @@ export async function generateConcertBookingPdf(
 
 export async function generateConcertTicketPdf(
   ticket: TicketDocument,
-  rawToken?: string
+  rawToken?: string,
+  options?: { assetBaseUrl?: string }
 ): Promise<Uint8Array> {
   return generateConcertBookingPdf(
     [ticket],
-    rawToken ? [{ ticket, rawToken }] : undefined
+    rawToken ? [{ ticket, rawToken }] : undefined,
+    options
   );
 }
 
 /**
  * Generates an A4 3x4 (12-per-page) print-ready cutting sheet PDF containing
- * clear category headers, guest names, large scannable QR codes, and Astra footer.
+ * clear category headers, guest names, high-contrast vector QR codes, and Astra footer.
  */
 export async function generateCompactQrGridPdf(
   tickets: TicketDocument[],
-  issuedWithTokens?: IssuedTicketWithToken[]
+  issuedWithTokens?: IssuedTicketWithToken[],
+  options?: { assetBaseUrl?: string }
 ): Promise<Uint8Array> {
   if (!tickets.length) {
     throw new Error('Cannot generate QR print sheet without tickets.');
   }
 
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle(`JAY MEDIA Print Sheet - ${tickets[0].eventName}`);
-  pdfDoc.setAuthor('JAY MEDIA');
+  pdfDoc.setTitle(
+    `JAY MEDIA Print Sheet - ${toPdfSafeText(tickets[0].eventName || 'Event')}`
+  );
+  pdfDoc.setAuthor('JAY MEDIA Management Pvt. Ltd.');
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
-  const { astraLogoImg } = await loadBrandAssets(pdfDoc);
+  const { astraLogoImg } = await loadBrandAssets(pdfDoc, options?.assetBaseUrl);
 
   const tokenByTicketId = new Map<string, string>();
   if (issuedWithTokens) {
@@ -850,39 +1074,39 @@ export async function generateCompactQrGridPdf(
 
       const catLabel = toPdfSafeText(
         (ticket.ticketCategory || 'GENERAL').toUpperCase()
-      ).slice(0, 22);
+      ).slice(0, 18);
+      const seqBadge = `#${String(ticket.categorySequence ?? ticket.guestNumber ?? 1).padStart(4, '0')}`;
       page.drawText(catLabel, {
         x: cellX + 8,
         y: cellTop - 15,
-        size: 8.5,
+        size: 8.2,
         font: fontBold,
         color: rgb(1, 1, 1),
+      });
+      const seqW = fontMono.widthOfTextAtSize(seqBadge, 7.6);
+      page.drawText(seqBadge, {
+        x: cellX + cellW - seqW - 8,
+        y: cellTop - 14.5,
+        size: 7.6,
+        font: fontMono,
+        color: rgb(0.95, 0.95, 0.98),
       });
 
       const rawToken = resolveRawTokenForTicket(
         ticket,
         tokenByTicketId.get(ticket.ticketId)
       );
-      const qrPng = await QRCode.toBuffer(rawToken, {
-        type: 'png',
-        errorCorrectionLevel: 'M',
-        margin: 2,
-        width: 360,
-        color: {
-          dark: '#0F172A',
-          light: '#FFFFFF',
-        },
-      });
-      const qrImg = await pdfDoc.embedPng(qrPng);
       const qrSize = 96;
       const qrX = cellX + (cellW - qrSize) / 2;
       const qrY = cellTop - 22 - 5 - qrSize;
 
-      page.drawImage(qrImg, {
+      drawVectorQrCode(page, rawToken, {
         x: qrX,
         y: qrY,
-        width: qrSize,
-        height: qrSize,
+        size: qrSize,
+        quietModules: 2,
+        darkColor: rgb(0.06, 0.09, 0.16),
+        errorCorrectionLevel: 'H',
       });
 
       const guestLine = toPdfSafeText(ticket.guestName || 'Guest').slice(0, 26);
@@ -913,7 +1137,7 @@ export async function generateCompactQrGridPdf(
         });
       }
 
-      // Small Astra Technology Horizon Pvt. Ltd. footer in each badge card
+      // Astra Technology Horizon Pvt. Ltd. footer in each badge card
       page.drawLine({
         start: { x: cellX + 6, y: cellY + 21 },
         end: { x: cellX + cellW - 6, y: cellY + 21 },

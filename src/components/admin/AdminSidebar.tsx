@@ -50,14 +50,14 @@ export default function AdminSidebar() {
       if (!user) return;
       try {
         const token = await user.getIdToken();
-        const res = await fetch('/api/admin/ticketing/bookings', {
+        const res = await fetch('/api/admin/ticketing/counts', {
           headers: { Authorization: `Bearer ${token}` },
           cache: 'no-store',
         });
         if (!res.ok) return;
         const json = await res.json();
-        if (active && Array.isArray(json?.bookings)) {
-          setBookingCount(json.bookings.length);
+        if (active && typeof json?.total === 'number') {
+          setBookingCount(json.total);
         }
       } catch {
         // Ignore badge fetch failure
@@ -66,7 +66,7 @@ export default function AdminSidebar() {
     return () => {
       active = false;
     };
-  }, [user, pathname]);
+  }, [user]);
 
   return (
     <aside className="sticky top-0 z-30 flex w-full shrink-0 flex-col border-b border-line bg-white lg:static lg:min-h-screen lg:w-64 lg:border-b-0 lg:border-r">

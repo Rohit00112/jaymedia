@@ -13,7 +13,7 @@ let authInstance: RestAuth | undefined;
 let storageInstance: RestStorage | undefined;
 
 function resolveAdminCredentials(): FirebaseServiceAccountCredentials | undefined {
-  return resolveFirebaseCredentials({ allowPublicProjectIdFallback: false });
+  return resolveFirebaseCredentials({ allowPublicProjectIdFallback: true });
 }
 
 export function getAdminApp(): RestAdminApp | undefined {

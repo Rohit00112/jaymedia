@@ -11,6 +11,8 @@ export const TICKETING_COLLECTIONS = {
   SCAN_LOGS: 'scanLogs',
   QR_BATCHES: 'qrBatches',
   GATEWAY_SETTINGS: 'ticketingGatewaySettings',
+  SCANNER_LAUNCH_LINKS: 'scannerLaunchLinks',
+  MONITORING_STATS: 'monitoringStats',
 } as const;
 
 export const BOOKING_HOLD_MINUTES = 15;
@@ -44,6 +46,7 @@ export type ScanResultType =
   | 'SUCCESS'
   | 'ALREADY_USED'
   | 'CANCELLED'
+  | 'WRONG_EVENT'
   | 'INVALID'
   | 'ERROR';
 
@@ -193,6 +196,8 @@ export interface TicketDocument {
   mobileNumber: string;
   email: string;
   guestNumber: number;
+  /** Per-category sequence number (1..N within a category) so stub numbers match guest labels */
+  categorySequence?: number;
   totalGuestsInBooking: number;
   guestName: string;
   ticketCategory: string;
@@ -313,6 +318,14 @@ export interface ManualQrPaymentConfig {
   updatedAt: string;
 }
 
+export interface GateTimelineBucket {
+  label: string;
+  isoStart: string;
+  accepted: number;
+  duplicate: number;
+  rejected: number;
+}
+
 export interface GateMonitoringStats {
   totalTicketsIssued: number;
   totalGuestsCheckedIn: number;
@@ -321,6 +334,11 @@ export interface GateMonitoringStats {
   totalScanAttempts: number;
   rejectedScans: number;
   duplicateScanAttempts: number;
+  checkInRatePercent?: number;
+  recentEntries5m?: number;
+  recentEntries15m?: number;
+  entriesPerMinute?: number;
+  timelineBuckets?: GateTimelineBucket[];
   entriesByGate: Array<{
     gateId: string;
     gateName: string;
@@ -337,6 +355,8 @@ export interface GateMonitoringStats {
     rejectedScans: number;
     duplicateAttempts?: number;
     active: boolean;
+    removed?: boolean;
+    lastScanAt?: string | null;
   }>;
   entriesByCategory: Array<{
     category: string;
@@ -345,6 +365,58 @@ export interface GateMonitoringStats {
     remaining: number;
     cancelled: number;
   }>;
+}
+
+/**
+ * Compact Firestore `monitoringStats/{eventId}` summary document.
+ * Updated atomically alongside ticket issuance, cancellation, and gate verification
+ * so live dashboards listen to 1 document instead of scanning entire collections.
+ */
+export interface MonitoringStatsDocument {
+  eventId: string;
+  totalTicketsIssued: number;
+  totalGuestsCheckedIn: number;
+  remainingGuests: number;
+  totalCancelledTickets: number;
+  totalScanAttempts: number;
+  rejectedScans: number;
+  duplicateScanAttempts: number;
+  byCategory: Record<
+    string,
+    {
+      issued: number;
+      checkedIn: number;
+      remaining: number;
+      cancelled: number;
+    }
+  >;
+  byGate: Record<
+    string,
+    {
+      gateId: string;
+      gateName: string;
+      successfulEntries: number;
+      rejectedScans: number;
+      duplicateAttempts: number;
+    }
+  >;
+  byScanner: Record<
+    string,
+    {
+      scannerId: string;
+      scannerName: string;
+      assignedGateId: string;
+      assignedGateName: string;
+      successfulEntries: number;
+      rejectedScans: number;
+      duplicateAttempts: number;
+      lastScanAt: string | null;
+    }
+  >;
+  lastScanAt: string | null;
+  version: number;
+  reconciledAt: string;
+  updatedAt: string;
 }
 
 export const createBookingRequestSchema = z.object({
@@ -486,6 +558,21 @@ export const createQrBatchRequestSchema = z
       .min(1, { message: 'Add at least one ticket category.' })
       .max(20),
   })
+  .refine(
+    (data) => {
+      const seen = new Set<string>();
+      for (const item of data.categories) {
+        const key = item.category.trim().toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+      }
+      return true;
+    },
+    {
+      message:
+        'Duplicate category names in one batch are not allowed. Combine quantities into a single row or use distinct category names.',
+    }
+  )
   .refine(
     (data) => {
       const total = data.categories.reduce((sum, c) => sum + c.quantity, 0);

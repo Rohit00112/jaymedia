@@ -384,7 +384,7 @@ async function getGoogleAccessToken(
   return tokenPromise;
 }
 
-class RestApiError extends Error {
+export class RestApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
     super(message);
@@ -526,25 +526,33 @@ interface QueryFilter {
   value: unknown;
 }
 
+interface QueryOrder {
+  field: string;
+  direction: 'asc' | 'desc';
+}
+
 /**
- * Lightweight Firestore REST v1 Query supporting `.where()`, `.limit()`, and `.get()`.
+ * Lightweight Firestore REST v1 Query supporting `.where()`, `.orderBy()`, `.limit()`, and `.get()`.
  */
 export class RestQuery {
   protected readonly db: RestFirestore;
   protected readonly collectionId: string;
   protected readonly filters: QueryFilter[];
+  protected readonly orders: QueryOrder[];
   protected readonly maxResults?: number;
 
   constructor(
     db: RestFirestore,
     collectionId: string,
     filters: QueryFilter[] = [],
-    maxResults?: number
+    maxResults?: number,
+    orders: QueryOrder[] = []
   ) {
     this.db = db;
     this.collectionId = collectionId;
     this.filters = filters;
     this.maxResults = maxResults;
+    this.orders = orders;
   }
 
   /** Returns a new Query filtered by the specified field condition. */
@@ -553,18 +561,41 @@ export class RestQuery {
       this.db,
       this.collectionId,
       [...this.filters, { field, op, value }],
-      this.maxResults
+      this.maxResults,
+      this.orders
+    );
+  }
+
+  /** Returns a new Query ordered by the specified field and direction. */
+  orderBy(field: string, direction: 'asc' | 'desc' = 'asc'): RestQuery {
+    return new RestQuery(
+      this.db,
+      this.collectionId,
+      this.filters,
+      this.maxResults,
+      [...this.orders, { field, direction }]
     );
   }
 
   /** Returns a new Query capped at `n` documents. */
   limit(n: number): RestQuery {
-    return new RestQuery(this.db, this.collectionId, this.filters, n);
+    return new RestQuery(
+      this.db,
+      this.collectionId,
+      this.filters,
+      n,
+      this.orders
+    );
   }
 
   /** Executes the structured query against Firestore REST `:runQuery`. */
   async get(): Promise<RestQuerySnapshot> {
-    return this.db.runQuery(this.collectionId, this.filters, this.maxResults);
+    return this.db.runQuery(
+      this.collectionId,
+      this.filters,
+      this.maxResults,
+      this.orders
+    );
   }
 }
 
@@ -790,7 +821,8 @@ export class RestFirestore {
   async runQuery(
     collectionId: string,
     filters: QueryFilter[],
-    limit?: number
+    limit?: number,
+    orders: QueryOrder[] = []
   ): Promise<RestQuerySnapshot> {
     const structuredQuery: Record<string, unknown> = {
       from: [{ collectionId }],
@@ -818,6 +850,13 @@ export class RestFirestore {
           })),
         },
       };
+    }
+
+    if (orders.length > 0) {
+      structuredQuery.orderBy = orders.map((o) => ({
+        field: { fieldPath: o.field },
+        direction: o.direction === 'desc' ? 'DESCENDING' : 'ASCENDING',
+      }));
     }
 
     if (typeof limit === 'number' && limit > 0) {

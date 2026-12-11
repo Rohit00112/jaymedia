@@ -6,8 +6,7 @@ import {
   toPublicBookingSummary,
   toPublicTicketRecord,
 } from '@/lib/ticketing/repository';
-import { decryptQrTokenFromStorage } from '@/lib/ticketing/qrToken';
-import { generateQrCodeDataUrl } from '@/lib/pdfTicket';
+import { generateQrCodeDataUrl, resolveRawTokenForTicket } from '@/lib/pdfTicket';
 import {
   buildRateLimitHeaders,
   checkRateLimit,
@@ -91,14 +90,7 @@ export async function GET(
 
     const ticketPreviews = await Promise.all(
       tickets.map(async (t) => {
-        let rawToken = t.qrCode || t.ticketId;
-        if (t.qrTokenEncrypted) {
-          try {
-            rawToken = decryptQrTokenFromStorage(t.qrTokenEncrypted);
-          } catch {
-            // fallback
-          }
-        }
+        const rawToken = resolveRawTokenForTicket(t);
         return {
           ...toPublicTicketRecord(t),
           qrDataUrl: await generateQrCodeDataUrl(rawToken),

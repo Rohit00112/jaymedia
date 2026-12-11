@@ -11,15 +11,19 @@ import {
   FileArchive,
   FileSpreadsheet,
   FileText,
+  Grid2x2,
+  KeyRound,
   Loader2,
   Plus,
   QrCode,
   RefreshCw,
   Search,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/lib/firebase/auth-context';
+import { DEFAULT_CONCERT_EVENT_ID } from '@/lib/ticketing/seed';
 import type { PublicTicketRecord, QrBatchDocument } from '@/lib/ticketing/types';
 import { cn } from '@/lib/utils';
 
@@ -32,7 +36,23 @@ interface CategoryRowDraft {
   prefixCustom: boolean;
 }
 
-type ExportFormat = 'ticket_pdf' | 'zip' | 'csv';
+interface EventOption {
+  slug: string;
+  title: string;
+}
+
+type ExportFormat = 'ticket_pdf' | 'grid_pdf' | 'zip' | 'csv';
+
+interface ConfirmDialogState {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  tone: 'danger' | 'warning';
+  onConfirm: () => Promise<void>;
+}
+
+const PDF_CHUNK_SIZE = 400;
+const ZIP_CHUNK_SIZE = 300;
 
 const CATEGORY_PRESETS = [
   'VIP LOUNGE',
@@ -72,7 +92,7 @@ function createRowId(): string {
 }
 
 function formatDateTime(iso?: string): string {
-  if (!iso) return '—';
+  if (!iso) return 'Not available';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString('en-NP', {
@@ -84,23 +104,58 @@ function formatDateTime(iso?: string): string {
   });
 }
 
+function buildChunkRanges(
+  total: number,
+  chunkSize: number
+): Array<{ offset: number; limit: number; label: string }> {
+  if (total <= chunkSize) return [];
+  const ranges: Array<{ offset: number; limit: number; label: string }> = [];
+  for (let offset = 0; offset < total; offset += chunkSize) {
+    const end = Math.min(total, offset + chunkSize);
+    ranges.push({
+      offset,
+      limit: chunkSize,
+      label: `${offset + 1}-${end}`,
+    });
+  }
+  return ranges;
+}
+
 export default function AdminQrGeneratorPage() {
   const { user } = useAuth();
+  const [events, setEvents] = useState<EventOption[]>([
+    { slug: DEFAULT_CONCERT_EVENT_ID, title: 'Atif Aslam Live in Nepal' },
+  ]);
+  const [selectedEventId, setSelectedEventId] = useState<string>(
+    DEFAULT_CONCERT_EVENT_ID
+  );
+
   const [batches, setBatches] = useState<QrBatchDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
-  const [cancellingBatchId, setCancellingBatchId] = useState<string | null>(null);
-  const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
+  const [exportValidOnly, setExportValidOnly] = useState(false);
+  const [busyBatchId, setBusyBatchId] = useState<string | null>(null);
+  const [busyTicketId, setBusyTicketId] = useState<string | null>(null);
   const [expandedBatchId, setExpandedBatchId] = useState<string | null>(null);
   const [loadingBatchTicketsId, setLoadingBatchTicketsId] = useState<string | null>(null);
-  const [batchTicketsMap, setBatchTicketsMap] = useState<Record<string, PublicTicketRecord[]>>({});
-  const [batchTicketFilter, setBatchTicketFilter] = useState<'ALL' | 'used' | 'valid' | 'cancelled'>('ALL');
+  const [batchTicketsMap, setBatchTicketsMap] = useState<
+    Record<string, PublicTicketRecord[]>
+  >({});
+  const [batchTicketFilter, setBatchTicketFilter] = useState<
+    'ALL' | 'used' | 'valid' | 'cancelled'
+  >('ALL');
   const [batchTicketSearch, setBatchTicketSearch] = useState('');
-  const [storageMode, setStorageMode] = useState<'firestore' | 'local_quota_fallback'>('firestore');
+  const [storageMode, setStorageMode] = useState<'firestore' | 'local_quota_fallback'>(
+    'firestore'
+  );
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
-  const [batchLabel, setBatchLabel] = useState('Atif Aslam Live - Guest & Lounge Passes');
+  const [batchLabel, setBatchLabel] = useState(
+    'Atif Aslam Live - Guest & Lounge Passes'
+  );
   const [batchNotes, setBatchNotes] = useState('');
   const [rows, setRows] = useState<CategoryRowDraft[]>(() => [
     {
@@ -114,26 +169,105 @@ export default function AdminQrGeneratorPage() {
   ]);
 
   const totalCount = useMemo(
-    () => rows.reduce((sum, r) => sum + (Number.isFinite(r.quantity) ? Math.max(0, r.quantity) : 0), 0),
+    () =>
+      rows.reduce(
+        (sum, r) =>
+          sum + (Number.isFinite(r.quantity) ? Math.max(0, r.quantity) : 0),
+        0
+      ),
     [rows]
   );
+
+  const duplicateCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const key = r.category.trim().toLowerCase();
+      if (!key) continue;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [key, count] of counts.entries()) {
+      if (count > 1) dups.add(key);
+    }
+    return dups;
+  }, [rows]);
 
   const getAuthHeaders = useCallback(async (): Promise<HeadersInit> => {
     const token = user ? await user.getIdToken() : undefined;
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, [user]);
 
+  // Close confirmation modal on Escape
+  useEffect(() => {
+    if (!confirmDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !confirmBusy) {
+        setConfirmDialog(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmDialog, confirmBusy]);
+
+  // Load available events for selector
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/events?all=1', {
+          headers,
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!active || !Array.isArray(json?.events)) return;
+        const mapped: EventOption[] = json.events
+          .filter(
+            (ev: unknown): ev is { slug: string; title: string } =>
+              Boolean(ev) &&
+              typeof (ev as { slug?: unknown }).slug === 'string' &&
+              typeof (ev as { title?: unknown }).title === 'string'
+          )
+          .map((ev: { slug: string; title: string }) => ({
+            slug: ev.slug,
+            title: ev.title,
+          }));
+        if (mapped.length > 0) {
+          if (!mapped.some((e) => e.slug === DEFAULT_CONCERT_EVENT_ID)) {
+            mapped.unshift({
+              slug: DEFAULT_CONCERT_EVENT_ID,
+              title: 'Atif Aslam Live in Nepal',
+            });
+          }
+          setEvents(mapped);
+        }
+      } catch {
+        // Keep default event option
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [getAuthHeaders]);
+
   const loadBatches = useCallback(async () => {
     setLoading(true);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/admin/qr-batches', {
+      const qs = selectedEventId
+        ? `?eventId=${encodeURIComponent(selectedEventId)}`
+        : '';
+      const res = await fetch(`/api/admin/qr-batches${qs}`, {
         headers,
         cache: 'no-store',
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ ok: false, message: json?.error || 'Failed to load QR batches.' });
+        setFeedback({
+          ok: false,
+          message: json?.error || 'Failed to load QR batches.',
+        });
         return;
       }
       setBatches((json.batches as QrBatchDocument[]) ?? []);
@@ -143,74 +277,63 @@ export default function AdminQrGeneratorPage() {
           : 'firestore'
       );
     } catch {
-      setFeedback({ ok: false, message: 'Network error loading generated QR batches.' });
+      setFeedback({
+        ok: false,
+        message: 'Network error loading generated QR batches.',
+      });
     } finally {
       setLoading(false);
     }
-  }, [getAuthHeaders]);
+  }, [getAuthHeaders, selectedEventId]);
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const headers = await getAuthHeaders();
-        const res = await fetch('/api/admin/qr-batches', {
-          headers,
-          cache: 'no-store',
-        });
-        const json = await res.json();
-        if (!active) return;
-        if (res.ok) {
-          setBatches((json.batches as QrBatchDocument[]) ?? []);
-          setStorageMode(
-            json.storageMode === 'local_quota_fallback'
-              ? 'local_quota_fallback'
-              : 'firestore'
-          );
-        } else {
-          setFeedback({ ok: false, message: json?.error || 'Failed to load QR batches.' });
-        }
-      } catch {
-        if (active) {
-          setFeedback({ ok: false, message: 'Network error loading QR batches.' });
-        }
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [getAuthHeaders]);
+    queueMicrotask(() => {
+      void loadBatches();
+    });
+  }, [loadBatches]);
 
   const handleAddRow = () => {
+    const used = new Set(rows.map((r) => r.category.trim().toUpperCase()));
+    const nextPreset =
+      CATEGORY_PRESETS.find((p) => !used.has(p)) ?? 'GENERAL';
     setRows((prev) => [
       ...prev,
       {
         id: createRowId(),
-        category: 'GENERAL',
+        category: nextPreset,
         categoryCustom: false,
         quantity: 10,
-        guestPrefix: 'General Guest',
+        guestPrefix: CATEGORY_DEFAULT_PREFIX[nextPreset] ?? `${nextPreset} Guest`,
         prefixCustom: false,
       },
     ]);
   };
 
   const handleRemoveRow = (id: string) => {
-    setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== id) : prev));
+    setRows((prev) =>
+      prev.length > 1 ? prev.filter((r) => r.id !== id) : prev
+    );
   };
 
-  const handleUpdateRow = (id: string, patch: Partial<Omit<CategoryRowDraft, 'id'>>) => {
+  const handleUpdateRow = (
+    id: string,
+    patch: Partial<Omit<CategoryRowDraft, 'id'>>
+  ) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
   const handleGenerateBatch = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+
+    if (duplicateCategories.size > 0) {
+      setFeedback({
+        ok: false,
+        message:
+          'Duplicate category names found. Combine quantities into one row or use unique category names.',
+      });
+      return;
+    }
 
     const cleaned = rows.map((r) => ({
       category: r.category.trim(),
@@ -221,7 +344,8 @@ export default function AdminQrGeneratorPage() {
     if (cleaned.some((c) => c.category.length < 2 || c.quantity < 1)) {
       setFeedback({
         ok: false,
-        message: 'Every category row needs a valid name (2+ characters) and quantity >= 1.',
+        message:
+          'Every category row needs a name (at least 2 characters) and quantity of 1 or more.',
       });
       return;
     }
@@ -244,6 +368,7 @@ export default function AdminQrGeneratorPage() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
+          eventId: selectedEventId,
           label: batchLabel.trim(),
           notes: batchNotes.trim() || undefined,
           categories: cleaned,
@@ -260,7 +385,7 @@ export default function AdminQrGeneratorPage() {
 
       setFeedback({
         ok: true,
-        message: `Generated ${json.generatedCount.toLocaleString()} unique Firestore-verified QR passes in batch ${json.batch.batchId}! All passes are immediately scannable at /scanner.`,
+        message: `Generated ${json.generatedCount.toLocaleString()} unique QR passes in batch ${json.batch.batchId}. All passes are live and scannable at /scanner.`,
       });
       await loadBatches();
     } catch {
@@ -273,22 +398,40 @@ export default function AdminQrGeneratorPage() {
     }
   };
 
-  const handleExport = async (
-    batchId: string,
-    format: ExportFormat,
-    category?: string
-  ) => {
-    const key = `${batchId}:${format}:${category ?? 'ALL'}`;
+  const handleExport = async (params: {
+    batchId: string;
+    format: ExportFormat;
+    category?: string;
+    ticketId?: string;
+    includeTokens?: boolean;
+    offset?: number;
+    limit?: number;
+  }) => {
+    const { batchId, format, category, ticketId, includeTokens, offset, limit } =
+      params;
+    const key = [
+      batchId,
+      format,
+      category ?? 'ALL',
+      ticketId ?? '',
+      includeTokens ? 'tok' : 'aud',
+      offset ?? 0,
+    ].join(':');
     setExportingKey(key);
     setFeedback(null);
 
     try {
       const headers = await getAuthHeaders();
-      const params = new URLSearchParams({ format });
-      if (category) params.set('category', category);
+      const qs = new URLSearchParams({ format });
+      if (category) qs.set('category', category);
+      if (ticketId) qs.set('ticketId', ticketId);
+      if (!ticketId && exportValidOnly) qs.set('status', 'valid');
+      if (format === 'csv' && includeTokens) qs.set('includeTokens', '1');
+      if (typeof offset === 'number' && offset > 0) qs.set('offset', String(offset));
+      if (typeof limit === 'number' && limit > 0) qs.set('limit', String(limit));
 
       const res = await fetch(
-        `/api/admin/qr-batches/${encodeURIComponent(batchId)}/export?${params.toString()}`,
+        `/api/admin/qr-batches/${encodeURIComponent(batchId)}/export?${qs.toString()}`,
         { headers }
       );
 
@@ -304,11 +447,9 @@ export default function AdminQrGeneratorPage() {
       const blob = await res.blob();
       const disposition = res.headers.get('Content-Disposition') || '';
       const match = disposition.match(/filename="([^"]+)"/);
+      const ext = format === 'zip' ? 'zip' : format === 'csv' ? 'csv' : 'pdf';
       const filename =
-        match?.[1] ||
-        `JAY-MEDIA-${batchId}-${category || 'ALL'}.${
-          format === 'zip' ? 'zip' : format === 'csv' ? 'csv' : 'pdf'
-        }`;
+        match?.[1] || `JAY-MEDIA-${batchId}-${category || 'ALL'}.${ext}`;
 
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -328,13 +469,16 @@ export default function AdminQrGeneratorPage() {
     }
   };
 
-  const handleToggleInspectBatch = async (batchId: string, forceRefresh = false) => {
+  const handleToggleInspectBatch = async (
+    batchId: string,
+    forceRefresh = false
+  ) => {
     if (!forceRefresh && expandedBatchId === batchId) {
       setExpandedBatchId(null);
       return;
     }
     setExpandedBatchId(batchId);
-    setBatchTicketSearch('');
+    if (!forceRefresh) setBatchTicketSearch('');
     setLoadingBatchTicketsId(batchId);
     try {
       const headers = await getAuthHeaders();
@@ -364,89 +508,163 @@ export default function AdminQrGeneratorPage() {
     }
   };
 
-  const handleCancelBatch = async (batch: QrBatchDocument) => {
-    if (
-      !window.confirm(
-        `Cancel all unused QR passes in batch ${batch.batchId} (${batch.totalQuantity} total passes)? Scanners will reject them immediately.`
-      )
-    ) {
-      return;
-    }
-
-    setCancellingBatchId(batch.batchId);
-    setFeedback(null);
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/admin/qr-batches', {
-        method: 'PATCH',
-        headers: {
-          ...headers,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          batchId: batch.batchId,
-          action: 'cancel_batch',
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setFeedback({
-          ok: false,
-          message: json?.error || 'Failed to cancel batch.',
-        });
-        return;
-      }
-
-      setFeedback({
-        ok: true,
-        message: `Cancelled ${json.cancelledCount} valid QR passes in ${batch.batchId}.`,
-      });
-      await loadBatches();
-    } catch {
-      setFeedback({ ok: false, message: 'Network error cancelling batch.' });
-    } finally {
-      setCancellingBatchId(null);
-    }
+  const handleCancelSingleTicket = (
+    batchId: string,
+    ticket: PublicTicketRecord
+  ) => {
+    setConfirmDialog({
+      title: `Cancel Pass ${ticket.ticketId}?`,
+      description: `This revokes ${ticket.guestName} (${ticket.ticketCategory}). Gate scanners will reject this QR pass immediately.`,
+      confirmLabel: 'Cancel Pass',
+      tone: 'danger',
+      onConfirm: async () => {
+        setBusyTicketId(ticket.ticketId);
+        setFeedback(null);
+        try {
+          const headers = await getAuthHeaders();
+          const res = await fetch('/api/admin/qr-batches', {
+            method: 'PATCH',
+            headers: {
+              ...headers,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              batchId,
+              ticketId: ticket.ticketId,
+              action: 'cancel_ticket',
+            }),
+          });
+          const json = await res.json();
+          if (!res.ok) {
+            setFeedback({
+              ok: false,
+              message: json?.error || 'Failed to cancel pass.',
+            });
+            return;
+          }
+          setFeedback({
+            ok: true,
+            message: `Pass ${ticket.ticketId} (${ticket.guestName}) cancelled. Scanners will deny entry.`,
+          });
+          await Promise.all([
+            loadBatches(),
+            handleToggleInspectBatch(batchId, true),
+          ]);
+        } catch {
+          setFeedback({
+            ok: false,
+            message: 'Network error cancelling pass.',
+          });
+        } finally {
+          setBusyTicketId(null);
+        }
+      },
+    });
   };
 
-  const handleDeleteBatch = async (batch: QrBatchDocument) => {
-    if (
-      !window.confirm(
-        `Permanently delete cancelled batch ${batch.batchId} and all ${batch.totalQuantity.toLocaleString()} QR ticket records? This cannot be undone.`
-      )
-    ) {
-      return;
-    }
+  const handleCancelBatch = (batch: QrBatchDocument) => {
+    setConfirmDialog({
+      title: `Cancel Batch ${batch.batchId}?`,
+      description: `All remaining valid passes in "${batch.label}" (${batch.scanStats?.validCount ?? batch.totalQuantity} unused passes) will be invalidated immediately at all gate scanners.`,
+      confirmLabel: 'Cancel Unused Passes',
+      tone: 'warning',
+      onConfirm: async () => {
+        setBusyBatchId(batch.batchId);
+        setFeedback(null);
+        try {
+          const headers = await getAuthHeaders();
+          const res = await fetch('/api/admin/qr-batches', {
+            method: 'PATCH',
+            headers: {
+              ...headers,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              batchId: batch.batchId,
+              action: 'cancel_batch',
+            }),
+          });
+          const json = await res.json();
+          if (!res.ok) {
+            setFeedback({
+              ok: false,
+              message: json?.error || 'Failed to cancel batch.',
+            });
+            return;
+          }
 
-    setDeletingBatchId(batch.batchId);
-    setFeedback(null);
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch(
-        `/api/admin/qr-batches?batchId=${encodeURIComponent(batch.batchId)}`,
-        {
-          method: 'DELETE',
-          headers,
+          setFeedback({
+            ok: true,
+            message: `Cancelled ${json.cancelledCount} valid QR passes in ${batch.batchId}.`,
+          });
+          await loadBatches();
+          if (expandedBatchId === batch.batchId) {
+            await handleToggleInspectBatch(batch.batchId, true);
+          }
+        } catch {
+          setFeedback({ ok: false, message: 'Network error cancelling batch.' });
+        } finally {
+          setBusyBatchId(null);
         }
-      );
-      const json = await res.json();
-      if (!res.ok) {
-        setFeedback({
-          ok: false,
-          message: json?.error || 'Failed to delete QR batch.',
-        });
-        return;
-      }
+      },
+    });
+  };
 
-      setFeedback({
-        ok: true,
-        message: `Deleted batch ${batch.batchId} and ${json.deletedTicketsCount.toLocaleString()} ticket records permanently.`,
-      });
-      await loadBatches();
-    } catch {
-      setFeedback({ ok: false, message: 'Network error deleting QR batch.' });
+  const handleDeleteBatch = (batch: QrBatchDocument) => {
+    setConfirmDialog({
+      title: `Permanently Delete ${batch.batchId}?`,
+      description: `This removes batch "${batch.label}" and all ${batch.totalQuantity.toLocaleString()} ticket records from Firestore. Historical gate scan logs remain intact. This cannot be undone.`,
+      confirmLabel: 'Delete Permanently',
+      tone: 'danger',
+      onConfirm: async () => {
+        setBusyBatchId(batch.batchId);
+        setFeedback(null);
+        try {
+          const headers = await getAuthHeaders();
+          const res = await fetch(
+            `/api/admin/qr-batches?batchId=${encodeURIComponent(batch.batchId)}`,
+            {
+              method: 'DELETE',
+              headers,
+            }
+          );
+          const json = await res.json();
+          if (!res.ok) {
+            setFeedback({
+              ok: false,
+              message: json?.error || 'Failed to delete QR batch.',
+            });
+            return;
+          }
+
+          if (expandedBatchId === batch.batchId) {
+            setExpandedBatchId(null);
+          }
+          setFeedback({
+            ok: true,
+            message: `Deleted batch ${batch.batchId} and ${json.deletedTicketsCount.toLocaleString()} ticket records.`,
+          });
+          await loadBatches();
+        } catch {
+          setFeedback({
+            ok: false,
+            message: 'Network error deleting QR batch.',
+          });
+        } finally {
+          setBusyBatchId(null);
+        }
+      },
+    });
+  };
+
+  const executeConfirmDialog = async () => {
+    if (!confirmDialog || confirmBusy) return;
+    setConfirmBusy(true);
+    try {
+      await confirmDialog.onConfirm();
     } finally {
-      setDeletingBatchId(null);
+      setConfirmBusy(false);
+      setConfirmDialog(null);
     }
   };
 
@@ -455,261 +673,351 @@ export default function AdminQrGeneratorPage() {
       {/* Page Header */}
       <div className="flex flex-col justify-between gap-4 border-b border-line pb-5 sm:flex-row sm:items-end">
         <div>
-          <span className="eyebrow text-forest">Bulk Issuance &amp; Print Control</span>
+          <span className="eyebrow text-forest">
+            Bulk Issuance &amp; Print Control
+          </span>
           <h1 className="display mt-1 text-2xl font-bold text-ink sm:text-3xl">
             Bulk Guest QR Generator
           </h1>
           <p className="mt-1 text-sm text-muted">
-            Choose categories and exact quantities to generate individual cryptographic QR passes
-            saved directly to Firestore for live verification at gate scanners.
+            Generate cryptographic single-entry passes with crisp vector QR codes,
+            export individual cards or 12-per-page A4 print cutting sheets, and manage
+            pass validity live.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <label className="sr-only" htmlFor="qr-event-select">
+            Filter by Event
+          </label>
+          <select
+            id="qr-event-select"
+            value={selectedEventId}
+            onChange={(e) => {
+              setSelectedEventId(e.target.value);
+              const chosen = events.find((ev) => ev.slug === e.target.value);
+              if (chosen) {
+                setBatchLabel(`${chosen.title} - Guest Passes`);
+              }
+            }}
+            className="min-h-[40px] cursor-pointer rounded-lg border border-line bg-card px-3 py-2 text-xs font-semibold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/20"
+          >
+            {events.map((ev) => (
+              <option key={ev.slug} value={ev.slug}>
+                {ev.title}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
             onClick={() => void loadBatches()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-3.5 py-2 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest"
+            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-card px-3.5 py-2 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest/30"
           >
-            <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+            <RefreshCw
+              className={cn('h-3.5 w-3.5', loading && 'animate-spin')}
+              aria-hidden="true"
+            />
             <span>Refresh</span>
           </button>
         </div>
       </div>
 
       {storageMode === 'local_quota_fallback' && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 sm:text-sm">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 sm:text-sm"
+        >
+          <AlertCircle
+            className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+            aria-hidden="true"
+          />
           <div>
-            <strong>Local Testing Fallback Active:</strong> Firebase Firestore reached its Spark daily free-tier quota limit. Batches, scanners, bookings, and scans are temporarily stored locally on this server (`200 OK`) so you can continue ngrok testing until quota resets or Blaze billing is enabled.
+            <strong>Local Fallback Active:</strong> Firestore reached its daily
+            quota limit. New batches and scans are temporarily persisted locally
+            until quota resets or billing is enabled.
           </div>
         </div>
       )}
 
       {feedback && (
         <div
+          role={feedback.ok ? 'status' : 'alert'}
           className={cn(
-            'flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm',
+            'flex items-center justify-between gap-2.5 rounded-lg border px-4 py-3 text-sm',
             feedback.ok
               ? 'border-forest/25 bg-forest-soft text-forest'
-              : 'border-rose-200 bg-rose-50 text-rose-700'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
           )}
         >
-          {feedback.ok ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-          ) : (
-            <AlertCircle className="h-4 w-4 shrink-0" />
-          )}
-          <span>{feedback.message}</span>
+          <div className="flex items-center gap-2.5">
+            {feedback.ok ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Dismiss notification"
+            className="cursor-pointer rounded p-1 hover:bg-black/5"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 
-      {/* Interactive Category & Quantity Batch Builder */}
+      {/* Batch Builder Form */}
       <form
         onSubmit={handleGenerateBatch}
-        className="rounded-2xl border border-line bg-paper p-5 shadow-sm sm:p-6"
+        className="rounded-lg border border-line bg-card p-5 shadow-2xs sm:p-6"
       >
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <QrCode className="h-5 w-5 text-forest" />
+            <QrCode className="h-5 w-5 text-forest" aria-hidden="true" />
             <h2 className="text-base font-bold text-ink">
-              Configure Categories &amp; Ticket Counts
+              Configure Categories &amp; Pass Counts
             </h2>
           </div>
-          <span className="rounded-full bg-forest-soft px-3 py-1 font-mono text-xs font-bold text-forest">
+          <span className="rounded bg-forest-soft px-3 py-1 font-mono text-xs font-bold text-forest">
             Total to Generate: {totalCount.toLocaleString()} QR Passes
           </span>
         </div>
 
         <div className="mb-5 grid gap-4 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-muted">
+            <label
+              htmlFor="batch-label-input"
+              className="mb-1.5 block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+            >
               Batch Name / Label
             </label>
             <input
+              id="batch-label-input"
               type="text"
               required
               value={batchLabel}
               onChange={(e) => setBatchLabel(e.target.value)}
               placeholder="e.g. Atif Aslam Live - Lounge & General Batch"
-              className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none"
+              className="w-full rounded-lg border border-line bg-paper px-3 py-2.5 text-sm text-ink focus:border-forest focus:bg-card focus:outline-none focus:ring-2 focus:ring-forest/15"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-muted">
-              Optional Notes
+            <label
+              htmlFor="batch-notes-input"
+              className="mb-1.5 block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+            >
+              Optional Print / Distribution Notes
             </label>
             <input
+              id="batch-notes-input"
               type="text"
               value={batchNotes}
               onChange={(e) => setBatchNotes(e.target.value)}
               placeholder="e.g. Printed passes for Gate 1-4 & VIP Hospitality"
-              className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none"
+              className="w-full rounded-lg border border-line bg-paper px-3 py-2.5 text-sm text-ink focus:border-forest focus:bg-card focus:outline-none focus:ring-2 focus:ring-forest/15"
             />
           </div>
         </div>
 
         {/* Dynamic Category Rows */}
         <div className="space-y-3">
-          {rows.map((row, idx) => (
-            <div
-              key={row.id}
-              className="grid items-start gap-3 rounded-xl border border-line bg-paper-deep/35 p-3.5 sm:grid-cols-12"
-            >
-              <div className="space-y-2 sm:col-span-4">
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Category #{idx + 1}
-                </label>
-                <select
-                  value={row.categoryCustom ? '__CUSTOM__' : row.category}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === '__CUSTOM__') {
-                      handleUpdateRow(row.id, {
-                        categoryCustom: true,
-                        category: CATEGORY_PRESETS.includes(
-                          row.category as (typeof CATEGORY_PRESETS)[number]
-                        )
-                          ? ''
-                          : row.category,
-                      });
-                    } else {
-                      handleUpdateRow(row.id, {
-                        categoryCustom: false,
-                        category: val,
-                        ...(!row.prefixCustom && CATEGORY_DEFAULT_PREFIX[val]
-                          ? { guestPrefix: CATEGORY_DEFAULT_PREFIX[val] }
-                          : {}),
-                      });
-                    }
-                  }}
-                  className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm font-semibold text-ink focus:border-forest focus:outline-none"
-                >
-                  {CATEGORY_PRESETS.map((preset) => (
-                    <option key={preset} value={preset}>
-                      {preset}
-                    </option>
-                  ))}
-                  <option value="__CUSTOM__">Custom Category...</option>
-                </select>
-                {row.categoryCustom && (
+          {rows.map((row, idx) => {
+            const isDup = duplicateCategories.has(
+              row.category.trim().toLowerCase()
+            );
+            return (
+              <div
+                key={row.id}
+                className={cn(
+                  'grid items-start gap-3 rounded-lg border p-3.5 sm:grid-cols-12',
+                  isDup
+                    ? 'border-rose-300 bg-rose-50/40'
+                    : 'border-line bg-paper-deep/35'
+                )}
+              >
+                <div className="space-y-2 sm:col-span-4">
+                  <label
+                    htmlFor={`cat-select-${row.id}`}
+                    className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+                  >
+                    Category #{idx + 1}
+                  </label>
+                  <select
+                    id={`cat-select-${row.id}`}
+                    value={row.categoryCustom ? '__CUSTOM__' : row.category}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__CUSTOM__') {
+                        handleUpdateRow(row.id, {
+                          categoryCustom: true,
+                          category: CATEGORY_PRESETS.includes(
+                            row.category as (typeof CATEGORY_PRESETS)[number]
+                          )
+                            ? ''
+                            : row.category,
+                        });
+                      } else {
+                        handleUpdateRow(row.id, {
+                          categoryCustom: false,
+                          category: val,
+                          ...(!row.prefixCustom && CATEGORY_DEFAULT_PREFIX[val]
+                            ? { guestPrefix: CATEGORY_DEFAULT_PREFIX[val] }
+                            : {}),
+                        });
+                      }
+                    }}
+                    className="w-full cursor-pointer rounded-lg border border-line bg-card px-3 py-2 text-sm font-semibold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                  >
+                    {CATEGORY_PRESETS.map((preset) => (
+                      <option key={preset} value={preset}>
+                        {preset}
+                      </option>
+                    ))}
+                    <option value="__CUSTOM__">Custom Category...</option>
+                  </select>
+                  {row.categoryCustom && (
+                    <input
+                      type="text"
+                      required
+                      aria-label={`Custom category name for row ${idx + 1}`}
+                      value={row.category}
+                      onChange={(e) =>
+                        handleUpdateRow(row.id, { category: e.target.value })
+                      }
+                      placeholder="Enter custom category name"
+                      className="w-full rounded-lg border border-forest/50 bg-card px-3 py-2 text-sm font-semibold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                    />
+                  )}
+                  {isDup && (
+                    <p className="text-xs font-medium text-rose-700">
+                      Duplicate category name. Merge quantities or rename.
+                    </p>
+                  )}
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label
+                    htmlFor={`qty-input-${row.id}`}
+                    className="mb-2 block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+                  >
+                    Pass Quantity
+                  </label>
                   <input
-                    type="text"
+                    id={`qty-input-${row.id}`}
+                    type="number"
                     required
-                    value={row.category}
+                    min={1}
+                    max={5000}
+                    value={row.quantity}
                     onChange={(e) =>
-                      handleUpdateRow(row.id, { category: e.target.value })
-                    }
-                    placeholder="Enter custom category name"
-                    className="w-full rounded-lg border border-forest/50 bg-paper px-3 py-2 text-sm font-semibold text-ink focus:border-forest focus:outline-none"
-                  />
-                )}
-              </div>
-
-              <div className="sm:col-span-3">
-                <label className="mb-2 block text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Ticket Quantity
-                </label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  max={5000}
-                  value={row.quantity}
-                  onChange={(e) =>
-                    handleUpdateRow(row.id, {
-                      quantity: Math.max(0, parseInt(e.target.value || '0', 10)),
-                    })
-                  }
-                  className="w-full rounded-lg border border-line bg-paper px-3 py-2 font-mono text-sm font-bold text-ink focus:border-forest focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-2 sm:col-span-4">
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Guest Label Prefix
-                </label>
-                <select
-                  value={row.prefixCustom ? '__CUSTOM__' : row.guestPrefix}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === '__CUSTOM__') {
                       handleUpdateRow(row.id, {
-                        prefixCustom: true,
-                        guestPrefix: GUEST_PREFIX_PRESETS.includes(
-                          row.guestPrefix as (typeof GUEST_PREFIX_PRESETS)[number]
-                        )
-                          ? ''
-                          : row.guestPrefix,
-                      });
-                    } else {
-                      handleUpdateRow(row.id, {
-                        prefixCustom: false,
-                        guestPrefix: val,
-                      });
+                        quantity: Math.max(
+                          0,
+                          Number.parseInt(e.target.value || '0', 10)
+                        ),
+                      })
                     }
-                  }}
-                  className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none"
-                >
-                  {GUEST_PREFIX_PRESETS.map((preset) => (
-                    <option key={preset} value={preset}>
-                      {preset}
-                    </option>
-                  ))}
-                  <option value="__CUSTOM__">Custom Label Prefix...</option>
-                </select>
-                {row.prefixCustom && (
-                  <input
-                    type="text"
-                    value={row.guestPrefix}
-                    onChange={(e) =>
-                      handleUpdateRow(row.id, { guestPrefix: e.target.value })
-                    }
-                    placeholder="Enter custom guest label prefix"
-                    className="w-full rounded-lg border border-forest/50 bg-paper px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none"
+                    className="w-full rounded-lg border border-line bg-card px-3 py-2 font-mono text-sm font-bold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
                   />
-                )}
-              </div>
+                </div>
 
-              <div className="flex justify-end pt-6 sm:col-span-1">
-                <button
-                  type="button"
-                  disabled={rows.length === 1}
-                  onClick={() => handleRemoveRow(row.id)}
-                  title="Remove Category Row"
-                  className="rounded-lg border border-line bg-paper p-2 text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                <div className="space-y-2 sm:col-span-4">
+                  <label
+                    htmlFor={`prefix-select-${row.id}`}
+                    className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+                  >
+                    Guest Label Prefix
+                  </label>
+                  <select
+                    id={`prefix-select-${row.id}`}
+                    value={row.prefixCustom ? '__CUSTOM__' : row.guestPrefix}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__CUSTOM__') {
+                        handleUpdateRow(row.id, {
+                          prefixCustom: true,
+                          guestPrefix: GUEST_PREFIX_PRESETS.includes(
+                            row.guestPrefix as (typeof GUEST_PREFIX_PRESETS)[number]
+                          )
+                            ? ''
+                            : row.guestPrefix,
+                        });
+                      } else {
+                        handleUpdateRow(row.id, {
+                          prefixCustom: false,
+                          guestPrefix: val,
+                        });
+                      }
+                    }}
+                    className="w-full cursor-pointer rounded-lg border border-line bg-card px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                  >
+                    {GUEST_PREFIX_PRESETS.map((preset) => (
+                      <option key={preset} value={preset}>
+                        {preset}
+                      </option>
+                    ))}
+                    <option value="__CUSTOM__">Custom Label Prefix...</option>
+                  </select>
+                  {row.prefixCustom && (
+                    <input
+                      type="text"
+                      aria-label={`Custom guest label prefix for row ${idx + 1}`}
+                      value={row.guestPrefix}
+                      onChange={(e) =>
+                        handleUpdateRow(row.id, { guestPrefix: e.target.value })
+                      }
+                      placeholder="Enter custom guest label prefix"
+                      className="w-full rounded-lg border border-forest/50 bg-card px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                    />
+                  )}
+                </div>
+
+                <div className="flex justify-end pt-6 sm:col-span-1">
+                  <button
+                    type="button"
+                    disabled={rows.length === 1}
+                    onClick={() => handleRemoveRow(row.id)}
+                    aria-label={`Remove category row ${idx + 1}`}
+                    title="Remove Category Row"
+                    className="min-h-[38px] min-w-[38px] cursor-pointer rounded-lg border border-line bg-card p-2 text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="mt-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <button
             type="button"
             onClick={handleAddRow}
-            className="inline-flex items-center gap-1.5 self-start rounded-lg border border-line bg-paper px-3.5 py-2 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest"
+            className="inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 self-start rounded-lg border border-line bg-card px-3.5 py-2 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Add Category Row</span>
           </button>
 
           <button
             type="submit"
-            disabled={generating || totalCount < 1}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={generating || totalCount < 1 || duplicateCategories.size > 0}
+            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-forest px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             {generating ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 <span>Generating {totalCount.toLocaleString()} QR Passes...</span>
               </>
             ) : (
               <>
-                <QrCode className="h-4 w-4" />
-                <span>Generate {totalCount.toLocaleString()} Unique QR Passes</span>
+                <QrCode className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  Generate {totalCount.toLocaleString()} Unique QR Passes
+                </span>
               </>
             )}
           </button>
@@ -718,165 +1026,345 @@ export default function AdminQrGeneratorPage() {
 
       {/* Generated Batches History & Export Controls */}
       <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-ink">
-            Generated QR Batches ({batches.length})
-          </h2>
-          <p className="text-xs text-muted">
-            Export as Individual Pass PDF, PNG ZIP + Manifest, or CSV
-          </p>
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div>
+            <h2 className="text-base font-bold text-ink">
+              Generated QR Batches ({batches.length})
+            </h2>
+            <p className="text-xs text-muted">
+              Vector pass PDFs, 12-per-page A4 print cutting sheets, PNG ZIPs,
+              audit CSV, or print-vendor token CSV.
+            </p>
+          </div>
+
+          <label className="inline-flex cursor-pointer items-center gap-2 self-start rounded-lg border border-line bg-card px-3 py-2 text-xs font-medium text-ink sm:self-auto">
+            <input
+              type="checkbox"
+              checked={exportValidOnly}
+              onChange={(e) => setExportValidOnly(e.target.checked)}
+              className="h-4 w-4 cursor-pointer accent-forest"
+            />
+            <span>Export unused (valid) passes only</span>
+          </label>
         </div>
 
         {loading ? (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-line bg-paper py-12 text-sm text-muted">
-            <Loader2 className="h-4 w-4 animate-spin text-forest" />
+          <div className="flex items-center justify-center gap-2 rounded-lg border border-line bg-card py-12 text-sm text-muted">
+            <Loader2
+              className="h-4 w-4 animate-spin text-forest"
+              aria-hidden="true"
+            />
             <span>Loading generated QR batches...</span>
           </div>
         ) : batches.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-line bg-paper p-10 text-center text-sm text-muted">
-            No bulk QR batches generated yet. Select categories and quantities above to generate
-            your first batch.
+          <div className="rounded-lg border border-dashed border-line-strong bg-card p-10 text-center text-sm text-muted">
+            No bulk QR batches generated for this event yet. Configure categories
+            above to issue your first batch.
           </div>
         ) : (
           <div className="space-y-4">
             {batches.map((batch) => {
-              const isCancelling = cancellingBatchId === batch.batchId;
-              const isDeleting = deletingBatchId === batch.batchId;
+              const isBusy = busyBatchId === batch.batchId;
+              const scanned = batch.scanStats?.scannedCount ?? 0;
+              const valid =
+                batch.scanStats?.validCount ??
+                (batch.status === 'cancelled' ? 0 : batch.totalQuantity);
+              const cancelled = batch.scanStats?.cancelledCount ?? 0;
+              const activeTotal = Math.max(0, batch.totalQuantity - cancelled);
+              const progressPct =
+                activeTotal > 0
+                  ? Math.min(100, Math.round((scanned / activeTotal) * 100))
+                  : 0;
+              const effectiveExportCount = exportValidOnly
+                ? valid
+                : batch.totalQuantity;
+              const pdfChunks = buildChunkRanges(
+                effectiveExportCount,
+                PDF_CHUNK_SIZE
+              );
+              const zipChunks = buildChunkRanges(
+                effectiveExportCount,
+                ZIP_CHUNK_SIZE
+              );
 
               return (
                 <div
                   key={batch.batchId}
-                  className="rounded-2xl border border-line bg-paper p-5 shadow-sm"
+                  className="rounded-lg border border-line bg-card p-5 shadow-2xs"
                 >
-                  <div className="flex flex-col justify-between gap-4 border-b border-line pb-4 lg:flex-row lg:items-center">
-                    <div>
+                  <div className="flex flex-col justify-between gap-4 border-b border-line pb-4 lg:flex-row lg:items-start">
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-bold text-ink">
                           {batch.batchId}
                         </span>
                         <span
                           className={cn(
-                            'rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase',
+                            'rounded px-2 py-0.5 text-[10px] font-bold uppercase',
                             batch.status === 'active'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-rose-100 text-rose-700'
+                              ? 'bg-forest-soft text-forest'
+                              : 'bg-rose-100 text-rose-800'
                           )}
                         >
                           {batch.status}
                         </span>
-                        <span className="rounded-full bg-forest-soft px-2.5 py-0.5 font-mono text-[11px] font-bold text-forest">
-                          {batch.totalQuantity.toLocaleString()} passes
+                        <span className="rounded bg-paper-deep px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                          {batch.totalQuantity.toLocaleString()} issued
                         </span>
                         <span
                           className={cn(
-                            'rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold',
-                            (batch.scanStats?.scannedCount ?? 0) > 0
-                              ? 'bg-emerald-100 text-emerald-800'
+                            'rounded px-2 py-0.5 font-mono text-[11px] font-bold',
+                            scanned > 0
+                              ? 'bg-forest-soft text-forest'
                               : 'bg-paper-deep text-muted'
                           )}
                         >
-                          {batch.scanStats?.scannedCount ?? 0} / {batch.totalQuantity} scanned
+                          {scanned.toLocaleString()} scanned ({progressPct}%)
                         </span>
+                        {cancelled > 0 && (
+                          <span className="rounded bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-800">
+                            {cancelled.toLocaleString()} cancelled
+                          </span>
+                        )}
                       </div>
-                      <h3 className="mt-1 text-base font-semibold text-ink">
+                      <h3 className="mt-1.5 text-base font-semibold text-ink">
                         {batch.label}
                       </h3>
                       <p className="text-xs text-muted">
-                        Created {formatDateTime(batch.createdAt)} by {batch.createdByEmail}
-                        {batch.notes ? ` • ${batch.notes}` : ''}
+                        Created {formatDateTime(batch.createdAt)} by{' '}
+                        {batch.createdByEmail}
+                        {batch.notes ? ` | ${batch.notes}` : ''}
                       </p>
+
+                      {/* Progress Bar */}
+                      <div className="mt-3 max-w-md">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-paper-deep">
+                          <div
+                            className="h-full rounded-full bg-forest transition-all duration-300"
+                            style={{ width: `${progressPct}%` }}
+                          />
+                        </div>
+                        <div className="mt-1 flex justify-between font-mono text-[10px] text-muted">
+                          <span>{scanned.toLocaleString()} entered</span>
+                          <span>{valid.toLocaleString()} remaining valid</span>
+                        </div>
+                      </div>
                     </div>
 
-                    {/* Full-Batch Export Buttons */}
+                    {/* Full-Batch Export & Lifecycle Buttons */}
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => void handleToggleInspectBatch(batch.batchId)}
+                        onClick={() =>
+                          void handleToggleInspectBatch(batch.batchId)
+                        }
                         className={cn(
-                          'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition',
+                          'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition',
                           expandedBatchId === batch.batchId
-                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                            ? 'border-forest/40 bg-forest-soft text-forest'
                             : 'border-line bg-paper text-ink hover:border-forest hover:text-forest'
                         )}
                       >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>
-                          View Scanned ({batch.scanStats?.scannedCount ?? 0})
-                        </span>
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Inspect Passes ({scanned})</span>
                         {expandedBatchId === batch.batchId ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
+                          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                         ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
+                      </button>
+
+                      {pdfChunks.length === 0 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={
+                              Boolean(exportingKey) || effectiveExportCount === 0
+                            }
+                            onClick={() =>
+                              void handleExport({
+                                batchId: batch.batchId,
+                                format: 'ticket_pdf',
+                              })
+                            }
+                            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-forest px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {exportingKey?.startsWith(
+                              `${batch.batchId}:ticket_pdf:ALL:`
+                            ) ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <FileText
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>Pass Cards PDF</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={
+                              Boolean(exportingKey) || effectiveExportCount === 0
+                            }
+                            onClick={() =>
+                              void handleExport({
+                                batchId: batch.batchId,
+                                format: 'grid_pdf',
+                              })
+                            }
+                            title="A4 3x4 (12 passes per page) ready for bulk cutting"
+                            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-forest/30 bg-forest-soft px-3 py-1.5 text-xs font-semibold text-forest transition hover:border-forest disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {exportingKey?.startsWith(
+                              `${batch.batchId}:grid_pdf:ALL:`
+                            ) ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Grid2x2
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>A4 Print Sheet (12/pg)</span>
+                          </button>
+                        </>
+                      )}
+
+                      {zipChunks.length === 0 && (
+                        <button
+                          type="button"
+                          disabled={
+                            Boolean(exportingKey) || effectiveExportCount === 0
+                          }
+                          onClick={() =>
+                            void handleExport({
+                              batchId: batch.batchId,
+                              format: 'zip',
+                            })
+                          }
+                          className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {exportingKey?.startsWith(
+                            `${batch.batchId}:zip:ALL:`
+                          ) ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <FileArchive
+                              className="h-3.5 w-3.5 text-forest"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>PNGs (.zip)</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={
+                          Boolean(exportingKey) || effectiveExportCount === 0
+                        }
+                        onClick={() =>
+                          void handleExport({
+                            batchId: batch.batchId,
+                            format: 'csv',
+                            includeTokens: false,
+                          })
+                        }
+                        title="Safe spreadsheet without raw secret QR tokens"
+                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {exportingKey ===
+                        `${batch.batchId}:csv:ALL::aud:0` ? (
+                          <Loader2
+                            className="h-3.5 w-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <FileSpreadsheet
+                            className="h-3.5 w-3.5 text-forest"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>Audit CSV</span>
                       </button>
 
                       <button
                         type="button"
-                        disabled={Boolean(exportingKey)}
-                        onClick={() => void handleExport(batch.batchId, 'ticket_pdf')}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-forest px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
+                        disabled={
+                          Boolean(exportingKey) || effectiveExportCount === 0
+                        }
+                        onClick={() =>
+                          void handleExport({
+                            batchId: batch.batchId,
+                            format: 'csv',
+                            includeTokens: true,
+                          })
+                        }
+                        title="Includes raw cryptographic QR payload tokens for external print vendors"
+                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        {exportingKey === `${batch.batchId}:ticket_pdf:ALL` ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        {exportingKey ===
+                        `${batch.batchId}:csv:ALL::tok:0` ? (
+                          <Loader2
+                            className="h-3.5 w-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
                         ) : (
-                          <FileText className="h-3.5 w-3.5" />
+                          <KeyRound
+                            className="h-3.5 w-3.5 text-accent"
+                            aria-hidden="true"
+                          />
                         )}
-                        <span>Download Tickets PDF (All)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={Boolean(exportingKey)}
-                        onClick={() => void handleExport(batch.batchId, 'zip')}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest disabled:opacity-50"
-                      >
-                        {exportingKey === `${batch.batchId}:zip:ALL` ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <FileArchive className="h-3.5 w-3.5 text-forest" />
-                        )}
-                        <span>PNGs + CSV (.zip)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={Boolean(exportingKey)}
-                        onClick={() => void handleExport(batch.batchId, 'csv')}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest disabled:opacity-50"
-                      >
-                        {exportingKey === `${batch.batchId}:csv:ALL` ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <FileSpreadsheet className="h-3.5 w-3.5 text-forest" />
-                        )}
-                        <span>CSV</span>
+                        <span>Vendor CSV</span>
                       </button>
 
                       {batch.status === 'active' ? (
                         <button
                           type="button"
-                          disabled={isCancelling}
-                          onClick={() => void handleCancelBatch(batch)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                          disabled={isBusy}
+                          onClick={() => handleCancelBatch(batch)}
+                          className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {isCancelling ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          {isBusy ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
                           ) : (
-                            <XCircle className="h-3.5 w-3.5" />
+                            <XCircle
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
                           )}
                           <span>Cancel Batch</span>
                         </button>
                       ) : (
                         <button
                           type="button"
-                          disabled={isDeleting}
-                          onClick={() => void handleDeleteBatch(batch)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:opacity-50"
+                          disabled={isBusy}
+                          onClick={() => handleDeleteBatch(batch)}
+                          className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {isDeleting ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          {isBusy ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
                           ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
                           )}
                           <span>Delete Batch</span>
                         </button>
@@ -884,80 +1372,247 @@ export default function AdminQrGeneratorPage() {
                     </div>
                   </div>
 
-                  {/* Per-Category Breakdown & Individual Category Downloads */}
-                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                    {batch.categories.map((cat) => (
-                      <div
-                        key={cat.category}
-                        className="flex flex-col justify-between gap-3 rounded-xl border border-line bg-paper-deep/30 p-3.5 sm:flex-row sm:items-center"
-                      >
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-bold text-ink">
-                              {cat.category}
-                            </span>
-                            <span className="rounded bg-paper px-2 py-0.5 font-mono text-xs font-bold text-forest ring-1 ring-line">
-                              {cat.quantity.toLocaleString()} QR
-                            </span>
-                            <span
-                              className={cn(
-                                'rounded px-2 py-0.5 font-mono text-[11px] font-semibold',
-                                (batch.scanStats?.byCategory?.[cat.category]?.scannedCount ?? 0) > 0
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-paper text-muted ring-1 ring-line'
-                              )}
+                  {/* Safe Chunked Downloads for Large Batches (> 400 passes) */}
+                  {(pdfChunks.length > 0 || zipChunks.length > 0) && (
+                    <div className="mt-3 rounded-lg border border-line bg-paper-deep/40 p-3 text-xs">
+                      <p className="font-semibold text-ink">
+                        Large Batch Chunked Exports ({effectiveExportCount.toLocaleString()}{' '}
+                        passes)
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-muted">
+                        Split into safe server parts so large print files download
+                        cleanly without timing out.
+                      </p>
+                      {pdfChunks.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[10px] font-semibold uppercase text-muted">
+                            A4 Print Sheet:
+                          </span>
+                          {pdfChunks.map((chunk) => (
+                            <button
+                              key={`grid-${chunk.offset}`}
+                              type="button"
+                              disabled={Boolean(exportingKey)}
+                              onClick={() =>
+                                void handleExport({
+                                  batchId: batch.batchId,
+                                  format: 'grid_pdf',
+                                  offset: chunk.offset,
+                                  limit: chunk.limit,
+                                })
+                              }
+                              className="cursor-pointer rounded border border-forest/30 bg-forest-soft px-2 py-1 font-mono text-[11px] font-semibold text-forest hover:border-forest disabled:opacity-50"
                             >
-                              {batch.scanStats?.byCategory?.[cat.category]?.scannedCount ?? 0} scanned
-                            </span>
+                              {chunk.label}
+                            </button>
+                          ))}
+                          <span className="ml-2 font-mono text-[10px] font-semibold uppercase text-muted">
+                            Pass PDF:
+                          </span>
+                          {pdfChunks.map((chunk) => (
+                            <button
+                              key={`tkt-${chunk.offset}`}
+                              type="button"
+                              disabled={Boolean(exportingKey)}
+                              onClick={() =>
+                                void handleExport({
+                                  batchId: batch.batchId,
+                                  format: 'ticket_pdf',
+                                  offset: chunk.offset,
+                                  limit: chunk.limit,
+                                })
+                              }
+                              className="cursor-pointer rounded border border-line bg-card px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:border-forest disabled:opacity-50"
+                            >
+                              {chunk.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {zipChunks.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[10px] font-semibold uppercase text-muted">
+                            PNG ZIP:
+                          </span>
+                          {zipChunks.map((chunk) => (
+                            <button
+                              key={`zip-${chunk.offset}`}
+                              type="button"
+                              disabled={Boolean(exportingKey)}
+                              onClick={() =>
+                                void handleExport({
+                                  batchId: batch.batchId,
+                                  format: 'zip',
+                                  offset: chunk.offset,
+                                  limit: chunk.limit,
+                                })
+                              }
+                              className="cursor-pointer rounded border border-line bg-card px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:border-forest disabled:opacity-50"
+                            >
+                              {chunk.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Per-Category Breakdown & Downloads */}
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    {batch.categories.map((cat, catIdx) => {
+                      const cStats = batch.scanStats?.byCategory?.[cat.category];
+                      const cScanned = cStats?.scannedCount ?? 0;
+                      const cCancelled = cStats?.cancelledCount ?? 0;
+                      const cValid =
+                        cStats?.validCount ??
+                        (batch.status === 'cancelled' ? 0 : cat.quantity);
+                      const cActive = Math.max(0, cat.quantity - cCancelled);
+                      const cPct =
+                        cActive > 0
+                          ? Math.min(100, Math.round((cScanned / cActive) * 100))
+                          : 0;
+                      const cExportCount = exportValidOnly ? cValid : cat.quantity;
+                      const cPdfChunks = buildChunkRanges(
+                        cExportCount,
+                        PDF_CHUNK_SIZE
+                      );
+
+                      return (
+                        <div
+                          key={`${batch.batchId}-${cat.category}-${catIdx}`}
+                          className="flex flex-col justify-between gap-3 rounded-lg border border-line bg-paper-deep/30 p-3.5"
+                        >
+                          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-bold text-ink">
+                                  {cat.category}
+                                </span>
+                                <span className="rounded bg-card px-2 py-0.5 font-mono text-xs font-bold text-forest ring-1 ring-line">
+                                  {cat.quantity.toLocaleString()} QR
+                                </span>
+                                <span
+                                  className={cn(
+                                    'rounded px-2 py-0.5 font-mono text-[11px] font-semibold',
+                                    cScanned > 0
+                                      ? 'bg-forest-soft text-forest'
+                                      : 'bg-card text-muted ring-1 ring-line'
+                                  )}
+                                >
+                                  {cScanned} scanned
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-muted">
+                                Prefix: {cat.guestPrefix} ({cat.codePrefix})
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {cPdfChunks.length === 0 ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      Boolean(exportingKey) || cExportCount === 0
+                                    }
+                                    onClick={() =>
+                                      void handleExport({
+                                        batchId: batch.batchId,
+                                        format: 'ticket_pdf',
+                                        category: cat.category,
+                                      })
+                                    }
+                                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded bg-forest px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    <Download
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>Pass PDF</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      Boolean(exportingKey) || cExportCount === 0
+                                    }
+                                    onClick={() =>
+                                      void handleExport({
+                                        batchId: batch.batchId,
+                                        format: 'grid_pdf',
+                                        category: cat.category,
+                                      })
+                                    }
+                                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded border border-forest/30 bg-forest-soft px-2 py-1 text-[11px] font-semibold text-forest transition hover:border-forest disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    <Grid2x2
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>A4 Grid</span>
+                                  </button>
+                                </>
+                              ) : (
+                                cPdfChunks.map((ch) => (
+                                  <button
+                                    key={`cat-grid-${ch.offset}`}
+                                    type="button"
+                                    disabled={Boolean(exportingKey)}
+                                    onClick={() =>
+                                      void handleExport({
+                                        batchId: batch.batchId,
+                                        format: 'grid_pdf',
+                                        category: cat.category,
+                                        offset: ch.offset,
+                                        limit: ch.limit,
+                                      })
+                                    }
+                                    className="cursor-pointer rounded border border-forest/30 bg-forest-soft px-2 py-1 font-mono text-[10px] font-semibold text-forest hover:border-forest disabled:opacity-50"
+                                  >
+                                    A4 {ch.label}
+                                  </button>
+                                ))
+                              )}
+
+                              {cExportCount <= ZIP_CHUNK_SIZE && (
+                                <button
+                                  type="button"
+                                  disabled={
+                                    Boolean(exportingKey) || cExportCount === 0
+                                  }
+                                  onClick={() =>
+                                    void handleExport({
+                                      batchId: batch.batchId,
+                                      format: 'zip',
+                                      category: cat.category,
+                                    })
+                                  }
+                                  className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded border border-line bg-card px-2 py-1 text-[11px] font-semibold text-ink hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  <FileArchive
+                                    className="h-3 w-3 text-forest"
+                                    aria-hidden="true"
+                                  />
+                                  <span>ZIP</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <p className="mt-0.5 text-[11px] text-muted">
-                            Prefix: {cat.guestPrefix} ({cat.codePrefix})
-                          </p>
-                        </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={Boolean(exportingKey)}
-                            onClick={() =>
-                              void handleExport(batch.batchId, 'ticket_pdf', cat.category)
-                            }
-                            title="Download Individual Pass PDF for this category"
-                            className="inline-flex items-center gap-1 rounded-md bg-forest px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
-                          >
-                            {exportingKey ===
-                            `${batch.batchId}:ticket_pdf:${cat.category}` ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <Download className="h-3 w-3" />
-                            )}
-                            <span>Download PDF</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={Boolean(exportingKey)}
-                            onClick={() =>
-                              void handleExport(batch.batchId, 'zip', cat.category)
-                            }
-                            title="Download PNG QR codes ZIP for this category"
-                            className="inline-flex items-center gap-1 rounded-md border border-line bg-paper px-2 py-1 text-[11px] font-semibold text-ink hover:border-forest hover:text-forest disabled:opacity-50"
-                          >
-                            {exportingKey === `${batch.batchId}:zip:${cat.category}` ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <FileArchive className="h-3 w-3 text-forest" />
-                            )}
-                            <span>ZIP</span>
-                          </button>
+                          <div className="h-1 w-full overflow-hidden rounded-full bg-paper-deep">
+                            <div
+                              className="h-full rounded-full bg-forest transition-all duration-300"
+                              style={{ width: `${cPct}%` }}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
-                  {/* Expanded Batch Pass & Scan Status Drill-Down */}
+                  {/* Expanded Batch Pass Drill-Down */}
                   {expandedBatchId === batch.batchId && (
-                    <div className="mt-4 rounded-xl border border-line bg-paper-deep/25 p-4">
+                    <div className="mt-4 rounded-lg border border-line bg-paper-deep/25 p-4">
                       <div className="flex flex-col justify-between gap-3 border-b border-line pb-3 sm:flex-row sm:items-center">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {(
@@ -973,10 +1628,10 @@ export default function AdminQrGeneratorPage() {
                               type="button"
                               onClick={() => setBatchTicketFilter(tab.id)}
                               className={cn(
-                                'rounded-lg px-2.5 py-1 text-[11px] font-semibold transition',
+                                'min-h-[32px] cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-semibold transition',
                                 batchTicketFilter === tab.id
                                   ? 'bg-forest text-white'
-                                  : 'border border-line bg-paper text-muted hover:text-ink'
+                                  : 'border border-line bg-card text-muted hover:text-ink'
                               )}
                             >
                               {tab.label}
@@ -986,25 +1641,35 @@ export default function AdminQrGeneratorPage() {
 
                         <div className="flex items-center gap-2">
                           <div className="relative">
-                            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                            <Search
+                              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                              aria-hidden="true"
+                            />
                             <input
                               type="text"
+                              aria-label="Search passes in batch"
                               value={batchTicketSearch}
-                              onChange={(e) => setBatchTicketSearch(e.target.value)}
+                              onChange={(e) =>
+                                setBatchTicketSearch(e.target.value)
+                              }
                               placeholder="Search Ticket No, guest, gate..."
-                              className="w-48 rounded-lg border border-line bg-paper py-1 pl-8 pr-2.5 text-xs text-ink placeholder:text-faint focus:border-forest focus:outline-none"
+                              className="w-52 rounded-lg border border-line bg-card py-1.5 pl-8 pr-2.5 text-xs text-ink placeholder:text-faint focus:border-forest focus:outline-none"
                             />
                           </div>
                           <button
                             type="button"
-                            onClick={() => void handleToggleInspectBatch(batch.batchId, true)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-line bg-paper px-2.5 py-1 text-[11px] font-semibold text-ink hover:border-forest"
+                            onClick={() =>
+                              void handleToggleInspectBatch(batch.batchId, true)
+                            }
+                            className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-lg border border-line bg-card px-2.5 py-1 text-[11px] font-semibold text-ink hover:border-forest"
                           >
                             <RefreshCw
                               className={cn(
                                 'h-3 w-3',
-                                loadingBatchTicketsId === batch.batchId && 'animate-spin'
+                                loadingBatchTicketsId === batch.batchId &&
+                                  'animate-spin'
                               )}
+                              aria-hidden="true"
                             />
                             <span>Sync</span>
                           </button>
@@ -1014,7 +1679,10 @@ export default function AdminQrGeneratorPage() {
                       {loadingBatchTicketsId === batch.batchId &&
                       !(batchTicketsMap[batch.batchId]?.length) ? (
                         <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted">
-                          <Loader2 className="h-4 w-4 animate-spin text-forest" />
+                          <Loader2
+                            className="h-4 w-4 animate-spin text-forest"
+                            aria-hidden="true"
+                          />
                           <span>Loading batch passes...</span>
                         </div>
                       ) : (
@@ -1033,7 +1701,9 @@ export default function AdminQrGeneratorPage() {
                               t.ticketId.toLowerCase().includes(q) ||
                               t.guestName.toLowerCase().includes(q) ||
                               t.ticketCategory.toLowerCase().includes(q) ||
-                              (t.gateName || t.gateId || '').toLowerCase().includes(q) ||
+                              (t.gateName || t.gateId || '')
+                                .toLowerCase()
+                                .includes(q) ||
                               (t.checkedInByName || '').toLowerCase().includes(q)
                             );
                           });
@@ -1047,34 +1717,44 @@ export default function AdminQrGeneratorPage() {
                           }
 
                           return (
-                            <div className="mt-3 max-h-72 overflow-auto rounded-lg border border-line bg-paper">
+                            <div className="mt-3 max-h-80 overflow-auto rounded-lg border border-line bg-card">
                               <table className="w-full text-left text-xs">
                                 <thead className="sticky top-0 border-b border-line bg-paper-deep/90 text-[10px] font-semibold uppercase tracking-wider text-muted">
                                   <tr>
-                                    <th className="px-3 py-2">Ticket Number</th>
-                                    <th className="px-3 py-2">Guest Label</th>
-                                    <th className="px-3 py-2">Category</th>
-                                    <th className="px-3 py-2">Status</th>
-                                    <th className="px-3 py-2">Gate Check-In Details</th>
+                                    <th className="px-3 py-2.5">Ticket Number</th>
+                                    <th className="px-3 py-2.5">Guest Label</th>
+                                    <th className="px-3 py-2.5">Category</th>
+                                    <th className="px-3 py-2.5">Status</th>
+                                    <th className="px-3 py-2.5">Gate Check-In</th>
+                                    <th className="px-3 py-2.5 text-right">
+                                      Actions
+                                    </th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-line">
                                   {filtered.slice(0, 200).map((t) => (
-                                    <tr key={t.ticketId}>
+                                    <tr
+                                      key={t.ticketId}
+                                      className="hover:bg-paper-deep/25"
+                                    >
                                       <td className="px-3 py-2 font-mono font-semibold text-ink">
                                         {t.ticketId}
                                       </td>
-                                      <td className="px-3 py-2 text-ink">{t.guestName}</td>
-                                      <td className="px-3 py-2 text-muted">{t.ticketCategory}</td>
+                                      <td className="px-3 py-2 text-ink">
+                                        {t.guestName}
+                                      </td>
+                                      <td className="px-3 py-2 text-muted">
+                                        {t.ticketCategory}
+                                      </td>
                                       <td className="px-3 py-2">
                                         <span
                                           className={cn(
-                                            'inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase',
+                                            'inline-flex rounded px-2 py-0.5 text-[10px] font-bold uppercase',
                                             t.ticketStatus === 'used'
-                                              ? 'bg-emerald-100 text-emerald-800'
+                                              ? 'bg-forest-soft text-forest'
                                               : t.ticketStatus === 'valid'
-                                              ? 'bg-slate-100 text-slate-700'
-                                              : 'bg-rose-100 text-rose-700'
+                                              ? 'bg-paper-deep text-ink-soft'
+                                              : 'bg-rose-100 text-rose-800'
                                           )}
                                         >
                                           {t.ticketStatus === 'used'
@@ -1083,11 +1763,15 @@ export default function AdminQrGeneratorPage() {
                                         </span>
                                       </td>
                                       <td className="px-3 py-2 text-[11px] text-muted">
-                                        {t.ticketStatus === 'used' && t.checkedInAt ? (
-                                          <span className="font-medium text-emerald-800">
-                                            {formatDateTime(t.checkedInAt)} •{' '}
+                                        {t.ticketStatus === 'used' &&
+                                        t.checkedInAt ? (
+                                          <span className="font-medium text-forest">
+                                            {formatDateTime(t.checkedInAt)} |{' '}
                                             {t.gateName || t.gateId || 'Gate'} (
-                                            {t.checkedInByName || t.checkedInBy || 'Staff'})
+                                            {t.checkedInByName ||
+                                              t.checkedInBy ||
+                                              'Staff'}
+                                            )
                                           </span>
                                         ) : t.ticketStatus === 'cancelled' ? (
                                           <span>Cancelled</span>
@@ -1095,13 +1779,60 @@ export default function AdminQrGeneratorPage() {
                                           <span>Not scanned yet</span>
                                         )}
                                       </td>
+                                      <td className="px-3 py-2 text-right">
+                                        <div className="inline-flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            disabled={Boolean(exportingKey)}
+                                            onClick={() =>
+                                              void handleExport({
+                                                batchId: batch.batchId,
+                                                format: 'ticket_pdf',
+                                                ticketId: t.ticketId,
+                                              })
+                                            }
+                                            title="Download replacement PDF for this single pass"
+                                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-line bg-paper px-2 py-1 text-[10px] font-semibold text-ink hover:border-forest hover:text-forest disabled:opacity-50"
+                                          >
+                                            <Download
+                                              className="h-3 w-3"
+                                              aria-hidden="true"
+                                            />
+                                            <span>PDF</span>
+                                          </button>
+                                          {t.ticketStatus === 'valid' && (
+                                            <button
+                                              type="button"
+                                              disabled={
+                                                busyTicketId === t.ticketId
+                                              }
+                                              onClick={() =>
+                                                handleCancelSingleTicket(
+                                                  batch.batchId,
+                                                  t
+                                                )
+                                              }
+                                              title="Revoke this single pass"
+                                              className="inline-flex cursor-pointer items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                                            >
+                                              <XCircle
+                                                className="h-3 w-3"
+                                                aria-hidden="true"
+                                              />
+                                              <span>Revoke</span>
+                                            </button>
+                                          )}
+                                        </div>
+                                      </td>
                                     </tr>
                                   ))}
                                 </tbody>
                               </table>
                               {filtered.length > 200 && (
                                 <p className="border-t border-line bg-paper-deep/40 px-3 py-2 text-[11px] text-muted">
-                                  Showing first 200 of {filtered.length} matching passes. Use search or CSV export for full view.
+                                  Showing first 200 of {filtered.length} matching
+                                  passes. Narrow your search or export Audit CSV
+                                  for the complete list.
                                 </p>
                               )}
                             </div>
@@ -1116,6 +1847,57 @@ export default function AdminQrGeneratorPage() {
           </div>
         )}
       </section>
+
+      {/* Accessible Confirmation Dialog */}
+      {confirmDialog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="qr-confirm-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-lg border border-line bg-card p-6 shadow-xl">
+            <h3
+              id="qr-confirm-title"
+              className="text-base font-bold text-ink"
+            >
+              {confirmDialog.title}
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              {confirmDialog.description}
+            </p>
+            <div className="mt-6 flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmDialog(null)}
+                className="min-h-[40px] cursor-pointer rounded-lg border border-line bg-paper px-4 py-2 text-xs font-semibold text-ink hover:bg-paper-deep disabled:opacity-50"
+              >
+                Keep Unchanged
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => void executeConfirmDialog()}
+                className={cn(
+                  'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-50',
+                  confirmDialog.tone === 'danger'
+                    ? 'bg-rose-700 hover:bg-rose-800'
+                    : 'bg-accent hover:bg-accent-hover'
+                )}
+              >
+                {confirmBusy && (
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{confirmDialog.confirmLabel}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

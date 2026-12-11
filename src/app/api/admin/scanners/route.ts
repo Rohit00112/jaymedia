@@ -17,9 +17,10 @@ const patchScannerSchema = z.object({
   scannerId: z.string().trim().min(1),
   action: z.enum(['update', 'mint_login_token']).optional(),
   active: z.boolean().optional(),
-  assignedGateId: z.string().trim().min(1).max(40).optional(),
-  assignedGateName: z.string().trim().min(1).max(80).optional(),
-  scannerName: z.string().trim().min(2).max(80).optional(),
+  assignedGateId: z.string().trim().min(2).max(40).optional(),
+  assignedGateName: z.string().trim().min(2).max(100).optional(),
+  scannerName: z.string().trim().min(2).max(100).optional(),
+  eventId: z.string().trim().min(1).max(120).optional(),
   password: z.string().min(6).max(128).optional(),
 });
 
@@ -32,7 +33,9 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: auth.error ?? 'Unauthorized' }, { status: 401 });
     }
 
-    const scanners = await listScanners();
+    const { searchParams } = new URL(request.url);
+    const eventId = searchParams.get('eventId')?.trim() || undefined;
+    const scanners = await listScanners(eventId);
     return NextResponse.json({
       scanners,
       storageMode: isQuotaFallbackActive() ? 'local_quota_fallback' : 'firestore',

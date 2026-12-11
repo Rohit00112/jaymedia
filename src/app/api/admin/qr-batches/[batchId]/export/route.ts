@@ -14,16 +14,27 @@ import {
 } from '@/lib/pdfTicket';
 import { createZipArchive, type ZipEntryInput } from '@/lib/zipExport';
 
+const MAX_PDF_EXPORT_COUNT = 500;
+const MAX_ZIP_EXPORT_COUNT = 400;
+
 function sanitizeFileSegment(input: string): string {
-  return input
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'GENERAL';
+  return (
+    input
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'GENERAL'
+  );
 }
 
+/**
+ * Escapes CSV cells and neutralizes spreadsheet formula injection (leading =, +, -, @, tab, CR).
+ */
 function escapeCsvCell(value: string | number): string {
-  const str = String(value);
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -39,67 +50,145 @@ export async function GET(
   try {
     const auth = await verifyAdminRequest(request);
     if (!auth.authenticated) {
-      return NextResponse.json({ error: auth.error ?? 'Unauthorized' }, { status: 401 });
+      return NextResponse.json(
+        { error: auth.error ?? 'Unauthorized' },
+        { status: 401 }
+      );
     }
 
     const { batchId } = await params;
     if (!isValidEntityId(batchId)) {
       return NextResponse.json({ error: 'Invalid batchId.' }, { status: 400 });
     }
-    const { searchParams } = new URL(request.url);
-    const format = (searchParams.get('format') || 'ticket_pdf').trim().toLowerCase();
+    const url = new URL(request.url);
+    const { searchParams } = url;
+    const format = (searchParams.get('format') || 'ticket_pdf')
+      .trim()
+      .toLowerCase();
     const category = searchParams.get('category')?.trim() || undefined;
+    const statusFilter = (searchParams.get('status') || 'all')
+      .trim()
+      .toLowerCase();
+    const ticketIdFilter = searchParams.get('ticketId')?.trim() || undefined;
+    const includeTokens = searchParams.get('includeTokens') === '1';
+
+    const rawOffset = Number.parseInt(searchParams.get('offset') || '0', 10);
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 0;
+    const rawLimit = Number.parseInt(searchParams.get('limit') || '0', 10);
+    const requestedLimit =
+      Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 0;
+
+    if (ticketIdFilter && !isValidEntityId(ticketIdFilter)) {
+      return NextResponse.json({ error: 'Invalid ticketId.' }, { status: 400 });
+    }
 
     const batch = await getQrBatchById(batchId);
     if (!batch) {
-      return NextResponse.json({ error: 'QR batch not found.' }, { status: 404 });
-    }
-
-    const tickets = await getQrBatchTickets(batchId, category);
-    if (tickets.length === 0) {
       return NextResponse.json(
-        { error: 'No tickets found for this batch/category filter.' },
+        { error: 'QR batch not found.' },
         { status: 404 }
       );
     }
 
-    const categorySlug = category ? `-${sanitizeFileSegment(category)}` : '-ALL';
+    let tickets = await getQrBatchTickets(batchId, category);
+    if (ticketIdFilter) {
+      tickets = tickets.filter((t) => t.ticketId === ticketIdFilter);
+    } else if (statusFilter === 'valid') {
+      tickets = tickets.filter((t) => t.ticketStatus === 'valid');
+    } else if (statusFilter === 'used') {
+      tickets = tickets.filter((t) => t.ticketStatus === 'used');
+    } else if (statusFilter === 'cancelled') {
+      tickets = tickets.filter((t) => t.ticketStatus === 'cancelled');
+    }
+
+    if (tickets.length === 0) {
+      return NextResponse.json(
+        { error: 'No tickets match this batch/category/status filter.' },
+        { status: 404 }
+      );
+    }
+
+    const totalMatching = tickets.length;
+    const maxForFormat =
+      format === 'zip'
+        ? MAX_ZIP_EXPORT_COUNT
+        : format === 'ticket_pdf' || format === 'grid_pdf'
+        ? MAX_PDF_EXPORT_COUNT
+        : totalMatching;
+
+    const effectiveLimit =
+      requestedLimit > 0
+        ? Math.min(requestedLimit, maxForFormat)
+        : format === 'csv'
+        ? totalMatching
+        : Math.min(totalMatching - offset, maxForFormat);
+
+    if (offset >= totalMatching) {
+      return NextResponse.json(
+        { error: 'Export offset exceeds matching ticket count.' },
+        { status: 400 }
+      );
+    }
+
+    const sliceTickets = tickets.slice(offset, offset + effectiveLimit);
+    const isChunked = offset > 0 || sliceTickets.length < totalMatching;
+    const rangeSuffix = isChunked
+      ? `-PART_${offset + 1}_to_${offset + sliceTickets.length}`
+      : '';
+    const categorySlug = ticketIdFilter
+      ? `-${sanitizeFileSegment(ticketIdFilter)}`
+      : category
+      ? `-${sanitizeFileSegment(category)}`
+      : '-ALL';
+    const statusSlug = statusFilter === 'valid' ? '-VALID' : '';
+
+    const commonHeaders = {
+      'Cache-Control': 'no-store, max-age=0',
+      'X-Export-Total': String(totalMatching),
+      'X-Export-Offset': String(offset),
+      'X-Export-Count': String(sliceTickets.length),
+    };
 
     if (format === 'csv') {
-      const header = [
+      const headerCols = [
         'Ticket ID',
         'Batch ID',
         'Category',
-        'Sequence',
+        'Category Sequence',
         'Guest Label',
         'Status',
         'Checked In At',
         'Gate',
-        'QR Payload Token',
-      ].join(',');
+        'Checked In By',
+        ...(includeTokens ? ['QR Payload Token'] : []),
+      ];
 
-      const rows = tickets.map((t) => {
-        const rawToken = resolveRawTokenForTicket(t);
-        return [
+      const rows = sliceTickets.map((t) => {
+        const base = [
           escapeCsvCell(t.ticketId),
           escapeCsvCell(batchId),
           escapeCsvCell(t.ticketCategory),
-          escapeCsvCell(t.guestNumber),
+          escapeCsvCell(t.categorySequence ?? t.guestNumber),
           escapeCsvCell(t.guestName),
           escapeCsvCell(t.ticketStatus),
           escapeCsvCell(t.checkedInAt || ''),
           escapeCsvCell(t.gateName || t.gateId || ''),
-          escapeCsvCell(rawToken),
-        ].join(',');
+          escapeCsvCell(t.checkedInByName || t.checkedInBy || ''),
+        ];
+        if (includeTokens) {
+          base.push(escapeCsvCell(resolveRawTokenForTicket(t)));
+        }
+        return base.join(',');
       });
 
-      const csvContent = `${header}\n${rows.join('\n')}\n`;
+      const csvContent = `${headerCols.join(',')}\n${rows.join('\n')}\n`;
+      const modeTag = includeTokens ? '-VENDOR-TOKENS' : '-AUDIT';
       return new Response(csvContent, {
         status: 200,
         headers: {
           'Content-Type': 'text/csv; charset=utf-8',
-          'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}.csv"`,
-          'Cache-Control': 'no-store, max-age=0',
+          'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${modeTag}.csv"`,
+          ...commonHeaders,
         },
       });
     }
@@ -107,12 +196,12 @@ export async function GET(
     if (format === 'zip') {
       const entries: ZipEntryInput[] = [];
       const manifestLines: string[] = [
-        'Ticket ID,Category,Guest Label,Status,File Path,QR Payload Token',
+        'Ticket ID,Category,Category Sequence,Guest Label,Status,File Path,QR Payload Token',
       ];
 
-      const CHUNK = 50;
-      for (let i = 0; i < tickets.length; i += CHUNK) {
-        const slice = tickets.slice(i, i + CHUNK);
+      const CHUNK = 40;
+      for (let i = 0; i < sliceTickets.length; i += CHUNK) {
+        const slice = sliceTickets.slice(i, i + CHUNK);
         const generated = await Promise.all(
           slice.map(async (ticket) => {
             const rawToken = resolveRawTokenForTicket(ticket);
@@ -141,6 +230,9 @@ export async function GET(
             [
               escapeCsvCell(item.ticket.ticketId),
               escapeCsvCell(item.ticket.ticketCategory),
+              escapeCsvCell(
+                item.ticket.categorySequence ?? item.ticket.guestNumber
+              ),
               escapeCsvCell(item.ticket.guestName),
               escapeCsvCell(item.ticket.ticketStatus),
               escapeCsvCell(item.filePath),
@@ -160,37 +252,46 @@ export async function GET(
         status: 200,
         headers: {
           'Content-Type': 'application/zip',
-          'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}-QR-PNGs.zip"`,
-          'Cache-Control': 'no-store, max-age=0',
+          'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${rangeSuffix}-QR-PNGs.zip"`,
+          ...commonHeaders,
         },
       });
     }
 
     if (format === 'grid_pdf') {
-      const gridBytes = await generateCompactQrGridPdf(tickets);
+      const gridBytes = await generateCompactQrGridPdf(
+        sliceTickets,
+        undefined,
+        { assetBaseUrl: url.origin }
+      );
       return new Response(Buffer.from(gridBytes), {
         status: 200,
         headers: {
           'Content-Type': 'application/pdf',
-          'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}-PrintSheet.pdf"`,
-          'Cache-Control': 'no-store, max-age=0',
+          'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${rangeSuffix}-PrintSheet.pdf"`,
+          ...commonHeaders,
         },
       });
     }
 
-    // Default: Compact individual concert pass PDF (560 x 320 pt per pass)
-    const pdfBytes = await generateConcertBookingPdf(tickets);
+    // Default: Compact individual concert pass PDF (580 x 300 pt per pass)
+    const pdfBytes = await generateConcertBookingPdf(sliceTickets, undefined, {
+      assetBaseUrl: url.origin,
+    });
     return new Response(Buffer.from(pdfBytes), {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}-Tickets.pdf"`,
-        'Cache-Control': 'no-store, max-age=0',
+        'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${rangeSuffix}-Tickets.pdf"`,
+        ...commonHeaders,
       },
     });
   } catch (error) {
     if (error instanceof TicketingError) {
-      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: error.statusCode }
+      );
     }
     console.error('[GET /api/admin/qr-batches/[batchId]/export] Error:', error);
     return NextResponse.json(
