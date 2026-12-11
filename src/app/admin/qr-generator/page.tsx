@@ -10,21 +10,26 @@ import {
   Eye,
   FileArchive,
   FileSpreadsheet,
-  FileText,
   Grid2x2,
+  IdCard,
   KeyRound,
   Loader2,
   Plus,
   QrCode,
   RefreshCw,
   Search,
+  Smartphone,
   Trash2,
   X,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/lib/firebase/auth-context';
 import { DEFAULT_CONCERT_EVENT_ID } from '@/lib/ticketing/seed';
-import type { PublicTicketRecord, QrBatchDocument } from '@/lib/ticketing/types';
+import type {
+  PublicTicketRecord,
+  QrBatchDocument,
+  TicketDesignType,
+} from '@/lib/ticketing/types';
 import { cn } from '@/lib/utils';
 
 interface CategoryRowDraft {
@@ -32,8 +37,6 @@ interface CategoryRowDraft {
   category: string;
   categoryCustom: boolean;
   quantity: number;
-  guestPrefix: string;
-  prefixCustom: boolean;
 }
 
 interface EventOption {
@@ -41,7 +44,13 @@ interface EventOption {
   title: string;
 }
 
-type ExportFormat = 'ticket_pdf' | 'grid_pdf' | 'zip' | 'csv';
+type ExportFormat =
+  | 'mobile_pass'
+  | 'lanyard_badge'
+  | 'ticket_pdf'
+  | 'grid_pdf'
+  | 'zip'
+  | 'csv';
 
 interface ConfirmDialogState {
   title: string;
@@ -65,27 +74,30 @@ const CATEGORY_PRESETS = [
   'STAFF / CREW',
 ] as const;
 
-const GUEST_PREFIX_PRESETS = [
-  'VIP Lounge Guest',
-  'Table Access Guest',
-  'Premium Lounge Guest',
-  'General Guest',
-  'VIP Guest',
-  'Invited Guest',
-  'Press Pass',
-  'Crew Pass',
-] as const;
-
-const CATEGORY_DEFAULT_PREFIX: Record<string, string> = {
-  'VIP LOUNGE': 'VIP Lounge Guest',
-  'TABLE ACCESS': 'Table Access Guest',
-  'PREMIUM LOUNGE': 'Premium Lounge Guest',
-  GENERAL: 'General Guest',
-  GOLD: 'VIP Guest',
-  SILVER: 'General Guest',
-  'MEDIA / PRESS': 'Press Pass',
-  'STAFF / CREW': 'Crew Pass',
-};
+const TICKET_DESIGN_OPTIONS: Array<{
+  id: TicketDesignType;
+  title: string;
+  badge: string;
+  dimensions: string;
+  description: string;
+}> = [
+  {
+    id: 'mobile_pass',
+    title: 'Mobile / Wallet Pass',
+    badge: 'Design A',
+    dimensions: '360 x 620 pt (Portrait)',
+    description:
+      'Vertical phone-friendly pass with Atif Aslam hero banner, event details, tear seam, large centered QR, and Astra footer.',
+  },
+  {
+    id: 'lanyard_badge',
+    title: 'A6 Lanyard / Hanging Badge',
+    badge: 'Design B',
+    dimensions: '298 x 420 pt (A6 PVC)',
+    description:
+      'Hanging badge with top punch-slot guide, bold tier header, Atif Aslam hero strip, centered QR, and Astra footer.',
+  },
+];
 
 function createRowId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -157,14 +169,14 @@ export default function AdminQrGeneratorPage() {
     'Atif Aslam Live - Guest & Lounge Passes'
   );
   const [batchNotes, setBatchNotes] = useState('');
+  const [ticketDesign, setTicketDesign] =
+    useState<TicketDesignType>('mobile_pass');
   const [rows, setRows] = useState<CategoryRowDraft[]>(() => [
     {
       id: createRowId(),
       category: 'VIP LOUNGE',
       categoryCustom: false,
       quantity: 10,
-      guestPrefix: 'VIP Lounge Guest',
-      prefixCustom: false,
     },
   ]);
 
@@ -303,8 +315,6 @@ export default function AdminQrGeneratorPage() {
         category: nextPreset,
         categoryCustom: false,
         quantity: 10,
-        guestPrefix: CATEGORY_DEFAULT_PREFIX[nextPreset] ?? `${nextPreset} Guest`,
-        prefixCustom: false,
       },
     ]);
   };
@@ -338,7 +348,6 @@ export default function AdminQrGeneratorPage() {
     const cleaned = rows.map((r) => ({
       category: r.category.trim(),
       quantity: Math.floor(Number(r.quantity) || 0),
-      guestPrefix: r.guestPrefix.trim() || `${r.category.trim()} Guest`,
     }));
 
     if (cleaned.some((c) => c.category.length < 2 || c.quantity < 1)) {
@@ -371,6 +380,7 @@ export default function AdminQrGeneratorPage() {
           eventId: selectedEventId,
           label: batchLabel.trim(),
           notes: batchNotes.trim() || undefined,
+          ticketDesign,
           categories: cleaned,
         }),
       });
@@ -822,6 +832,77 @@ export default function AdminQrGeneratorPage() {
           </div>
         </div>
 
+        {/* Ticket Design Picker (Option 3 vs Option 4) */}
+        <div className="mb-5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+              Ticket Pass Design (Choose Before Generating)
+            </span>
+            <span className="text-[11px] text-muted">
+              Guest names are omitted from passes; both designs remain downloadable later
+            </span>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Ticket Pass Design"
+            className="grid gap-3 sm:grid-cols-2"
+          >
+            {TICKET_DESIGN_OPTIONS.map((opt) => {
+              const selected = ticketDesign === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setTicketDesign(opt.id)}
+                  className={cn(
+                    'flex min-h-[84px] cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-left transition focus:outline-none focus:ring-2 focus:ring-forest/25',
+                    selected
+                      ? 'border-forest bg-forest-soft/55 ring-1 ring-forest/30'
+                      : 'border-line bg-paper hover:border-forest/50'
+                  )}
+                >
+                  <div
+                    className={cn(
+                      'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border',
+                      selected
+                        ? 'border-forest/30 bg-forest text-white'
+                        : 'border-line bg-card text-muted'
+                    )}
+                  >
+                    {opt.id === 'mobile_pass' ? (
+                      <Smartphone className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <IdCard className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-sm font-bold text-ink">
+                        {opt.title}
+                      </span>
+                      <span
+                        className={cn(
+                          'rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase',
+                          selected
+                            ? 'bg-forest text-white'
+                            : 'bg-paper-deep text-muted'
+                        )}
+                      >
+                        {opt.dimensions}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-muted">
+                      {opt.description}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Dynamic Category Rows */}
         <div className="space-y-3">
           {rows.map((row, idx) => {
@@ -838,7 +919,7 @@ export default function AdminQrGeneratorPage() {
                     : 'border-line bg-paper-deep/35'
                 )}
               >
-                <div className="space-y-2 sm:col-span-4">
+                <div className="space-y-2 sm:col-span-7">
                   <label
                     htmlFor={`cat-select-${row.id}`}
                     className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
@@ -863,9 +944,6 @@ export default function AdminQrGeneratorPage() {
                         handleUpdateRow(row.id, {
                           categoryCustom: false,
                           category: val,
-                          ...(!row.prefixCustom && CATEGORY_DEFAULT_PREFIX[val]
-                            ? { guestPrefix: CATEGORY_DEFAULT_PREFIX[val] }
-                            : {}),
                         });
                       }
                     }}
@@ -898,7 +976,7 @@ export default function AdminQrGeneratorPage() {
                   )}
                 </div>
 
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-4">
                   <label
                     htmlFor={`qty-input-${row.id}`}
                     className="mb-2 block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
@@ -922,57 +1000,6 @@ export default function AdminQrGeneratorPage() {
                     }
                     className="w-full rounded-lg border border-line bg-card px-3 py-2 font-mono text-sm font-bold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
                   />
-                </div>
-
-                <div className="space-y-2 sm:col-span-4">
-                  <label
-                    htmlFor={`prefix-select-${row.id}`}
-                    className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
-                  >
-                    Guest Label Prefix
-                  </label>
-                  <select
-                    id={`prefix-select-${row.id}`}
-                    value={row.prefixCustom ? '__CUSTOM__' : row.guestPrefix}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === '__CUSTOM__') {
-                        handleUpdateRow(row.id, {
-                          prefixCustom: true,
-                          guestPrefix: GUEST_PREFIX_PRESETS.includes(
-                            row.guestPrefix as (typeof GUEST_PREFIX_PRESETS)[number]
-                          )
-                            ? ''
-                            : row.guestPrefix,
-                        });
-                      } else {
-                        handleUpdateRow(row.id, {
-                          prefixCustom: false,
-                          guestPrefix: val,
-                        });
-                      }
-                    }}
-                    className="w-full cursor-pointer rounded-lg border border-line bg-card px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
-                  >
-                    {GUEST_PREFIX_PRESETS.map((preset) => (
-                      <option key={preset} value={preset}>
-                        {preset}
-                      </option>
-                    ))}
-                    <option value="__CUSTOM__">Custom Label Prefix...</option>
-                  </select>
-                  {row.prefixCustom && (
-                    <input
-                      type="text"
-                      aria-label={`Custom guest label prefix for row ${idx + 1}`}
-                      value={row.guestPrefix}
-                      onChange={(e) =>
-                        handleUpdateRow(row.id, { guestPrefix: e.target.value })
-                      }
-                      placeholder="Enter custom guest label prefix"
-                      className="w-full rounded-lg border border-forest/50 bg-card px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
-                    />
-                  )}
                 </div>
 
                 <div className="flex justify-end pt-6 sm:col-span-1">
@@ -1032,8 +1059,8 @@ export default function AdminQrGeneratorPage() {
               Generated QR Batches ({batches.length})
             </h2>
             <p className="text-xs text-muted">
-              Vector pass PDFs, 12-per-page A4 print cutting sheets, PNG ZIPs,
-              audit CSV, or print-vendor token CSV.
+              Export as Mobile / Wallet Passes, A6 Lanyard Badges, 12-per-page A4
+              cutting sheets, PNG ZIPs, audit CSV, or print-vendor token CSV.
             </p>
           </div>
 
@@ -1087,6 +1114,11 @@ export default function AdminQrGeneratorPage() {
                 ZIP_CHUNK_SIZE
               );
 
+              const batchDefaultDesign: TicketDesignType =
+                batch.ticketDesign === 'lanyard_badge'
+                  ? 'lanyard_badge'
+                  : 'mobile_pass';
+
               return (
                 <div
                   key={batch.batchId}
@@ -1107,6 +1139,18 @@ export default function AdminQrGeneratorPage() {
                           )}
                         >
                           {batch.status}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded border border-line bg-paper px-2 py-0.5 font-mono text-[10px] font-semibold text-ink">
+                          {batchDefaultDesign === 'lanyard_badge' ? (
+                            <IdCard className="h-3 w-3 text-forest" aria-hidden="true" />
+                          ) : (
+                            <Smartphone className="h-3 w-3 text-forest" aria-hidden="true" />
+                          )}
+                          <span>
+                            {batchDefaultDesign === 'lanyard_badge'
+                              ? 'A6 Lanyard'
+                              : 'Mobile Pass'}
+                          </span>
                         </span>
                         <span className="rounded bg-paper-deep px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
                           {batch.totalQuantity.toLocaleString()} issued
@@ -1184,25 +1228,66 @@ export default function AdminQrGeneratorPage() {
                             onClick={() =>
                               void handleExport({
                                 batchId: batch.batchId,
-                                format: 'ticket_pdf',
+                                format: 'mobile_pass',
                               })
                             }
-                            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-forest px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                            title="Portrait 360x620pt Mobile / Wallet Pass PDF with Atif Aslam hero"
+                            className={cn(
+                              'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50',
+                              batchDefaultDesign === 'mobile_pass'
+                                ? 'bg-forest text-white hover:bg-accent-hover'
+                                : 'border border-forest/35 bg-forest-soft text-forest hover:border-forest'
+                            )}
                           >
                             {exportingKey?.startsWith(
-                              `${batch.batchId}:ticket_pdf:ALL:`
+                              `${batch.batchId}:mobile_pass:ALL:`
                             ) ? (
                               <Loader2
                                 className="h-3.5 w-3.5 animate-spin"
                                 aria-hidden="true"
                               />
                             ) : (
-                              <FileText
+                              <Smartphone
                                 className="h-3.5 w-3.5"
                                 aria-hidden="true"
                               />
                             )}
-                            <span>Pass Cards PDF</span>
+                            <span>Mobile Pass PDF</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={
+                              Boolean(exportingKey) || effectiveExportCount === 0
+                            }
+                            onClick={() =>
+                              void handleExport({
+                                batchId: batch.batchId,
+                                format: 'lanyard_badge',
+                              })
+                            }
+                            title="A6 298x420pt Lanyard Hanging Badge PDF with punch-slot guide"
+                            className={cn(
+                              'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50',
+                              batchDefaultDesign === 'lanyard_badge'
+                                ? 'bg-forest text-white hover:bg-accent-hover'
+                                : 'border border-forest/35 bg-forest-soft text-forest hover:border-forest'
+                            )}
+                          >
+                            {exportingKey?.startsWith(
+                              `${batch.batchId}:lanyard_badge:ALL:`
+                            ) ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <IdCard
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>A6 Lanyard PDF</span>
                           </button>
 
                           <button
@@ -1217,7 +1302,7 @@ export default function AdminQrGeneratorPage() {
                               })
                             }
                             title="A4 3x4 (12 passes per page) ready for bulk cutting"
-                            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-forest/30 bg-forest-soft px-3 py-1.5 text-xs font-semibold text-forest transition hover:border-forest disabled:cursor-not-allowed disabled:opacity-50"
+                            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {exportingKey?.startsWith(
                               `${batch.batchId}:grid_pdf:ALL:`
@@ -1228,11 +1313,11 @@ export default function AdminQrGeneratorPage() {
                               />
                             ) : (
                               <Grid2x2
-                                className="h-3.5 w-3.5"
+                                className="h-3.5 w-3.5 text-forest"
                                 aria-hidden="true"
                               />
                             )}
-                            <span>A4 Print Sheet (12/pg)</span>
+                            <span>A4 Sheet (12/pg)</span>
                           </button>
                         </>
                       )}
@@ -1384,49 +1469,76 @@ export default function AdminQrGeneratorPage() {
                         cleanly without timing out.
                       </p>
                       {pdfChunks.length > 0 && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[10px] font-semibold uppercase text-muted">
-                            A4 Print Sheet:
-                          </span>
-                          {pdfChunks.map((chunk) => (
-                            <button
-                              key={`grid-${chunk.offset}`}
-                              type="button"
-                              disabled={Boolean(exportingKey)}
-                              onClick={() =>
-                                void handleExport({
-                                  batchId: batch.batchId,
-                                  format: 'grid_pdf',
-                                  offset: chunk.offset,
-                                  limit: chunk.limit,
-                                })
-                              }
-                              className="cursor-pointer rounded border border-forest/30 bg-forest-soft px-2 py-1 font-mono text-[11px] font-semibold text-forest hover:border-forest disabled:opacity-50"
-                            >
-                              {chunk.label}
-                            </button>
-                          ))}
-                          <span className="ml-2 font-mono text-[10px] font-semibold uppercase text-muted">
-                            Pass PDF:
-                          </span>
-                          {pdfChunks.map((chunk) => (
-                            <button
-                              key={`tkt-${chunk.offset}`}
-                              type="button"
-                              disabled={Boolean(exportingKey)}
-                              onClick={() =>
-                                void handleExport({
-                                  batchId: batch.batchId,
-                                  format: 'ticket_pdf',
-                                  offset: chunk.offset,
-                                  limit: chunk.limit,
-                                })
-                              }
-                              className="cursor-pointer rounded border border-line bg-card px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:border-forest disabled:opacity-50"
-                            >
-                              {chunk.label}
-                            </button>
-                          ))}
+                        <div className="mt-2 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[10px] font-semibold uppercase text-muted">
+                              Mobile Pass PDF:
+                            </span>
+                            {pdfChunks.map((chunk) => (
+                              <button
+                                key={`mob-${chunk.offset}`}
+                                type="button"
+                                disabled={Boolean(exportingKey)}
+                                onClick={() =>
+                                  void handleExport({
+                                    batchId: batch.batchId,
+                                    format: 'mobile_pass',
+                                    offset: chunk.offset,
+                                    limit: chunk.limit,
+                                  })
+                                }
+                                className="cursor-pointer rounded border border-forest/30 bg-forest-soft px-2 py-1 font-mono text-[11px] font-semibold text-forest hover:border-forest disabled:opacity-50"
+                              >
+                                {chunk.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[10px] font-semibold uppercase text-muted">
+                              A6 Lanyard PDF:
+                            </span>
+                            {pdfChunks.map((chunk) => (
+                              <button
+                                key={`lan-${chunk.offset}`}
+                                type="button"
+                                disabled={Boolean(exportingKey)}
+                                onClick={() =>
+                                  void handleExport({
+                                    batchId: batch.batchId,
+                                    format: 'lanyard_badge',
+                                    offset: chunk.offset,
+                                    limit: chunk.limit,
+                                  })
+                                }
+                                className="cursor-pointer rounded border border-line bg-card px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:border-forest disabled:opacity-50"
+                              >
+                                {chunk.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[10px] font-semibold uppercase text-muted">
+                              A4 Sheet (12/pg):
+                            </span>
+                            {pdfChunks.map((chunk) => (
+                              <button
+                                key={`grid-${chunk.offset}`}
+                                type="button"
+                                disabled={Boolean(exportingKey)}
+                                onClick={() =>
+                                  void handleExport({
+                                    batchId: batch.batchId,
+                                    format: 'grid_pdf',
+                                    offset: chunk.offset,
+                                    limit: chunk.limit,
+                                  })
+                                }
+                                className="cursor-pointer rounded border border-line bg-card px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:border-forest disabled:opacity-50"
+                              >
+                                {chunk.label}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
                       {zipChunks.length > 0 && (
@@ -1503,7 +1615,7 @@ export default function AdminQrGeneratorPage() {
                                 </span>
                               </div>
                               <p className="mt-0.5 text-[11px] text-muted">
-                                Prefix: {cat.guestPrefix} ({cat.codePrefix})
+                                Ticket Code Prefix: {cat.codePrefix}
                               </p>
                             </div>
 
@@ -1518,17 +1630,48 @@ export default function AdminQrGeneratorPage() {
                                     onClick={() =>
                                       void handleExport({
                                         batchId: batch.batchId,
-                                        format: 'ticket_pdf',
+                                        format: 'mobile_pass',
                                         category: cat.category,
                                       })
                                     }
-                                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded bg-forest px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                                    className={cn(
+                                      'inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50',
+                                      batchDefaultDesign === 'mobile_pass'
+                                        ? 'bg-forest text-white hover:bg-accent-hover'
+                                        : 'border border-forest/30 bg-forest-soft text-forest hover:border-forest'
+                                    )}
                                   >
-                                    <Download
+                                    <Smartphone
                                       className="h-3 w-3"
                                       aria-hidden="true"
                                     />
-                                    <span>Pass PDF</span>
+                                    <span>Mobile</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      Boolean(exportingKey) || cExportCount === 0
+                                    }
+                                    onClick={() =>
+                                      void handleExport({
+                                        batchId: batch.batchId,
+                                        format: 'lanyard_badge',
+                                        category: cat.category,
+                                      })
+                                    }
+                                    className={cn(
+                                      'inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50',
+                                      batchDefaultDesign === 'lanyard_badge'
+                                        ? 'bg-forest text-white hover:bg-accent-hover'
+                                        : 'border border-forest/30 bg-forest-soft text-forest hover:border-forest'
+                                    )}
+                                  >
+                                    <IdCard
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>Lanyard</span>
                                   </button>
 
                                   <button
@@ -1543,25 +1686,25 @@ export default function AdminQrGeneratorPage() {
                                         category: cat.category,
                                       })
                                     }
-                                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded border border-forest/30 bg-forest-soft px-2 py-1 text-[11px] font-semibold text-forest transition hover:border-forest disabled:cursor-not-allowed disabled:opacity-50"
+                                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded border border-line bg-card px-2 py-1 text-[11px] font-semibold text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
                                   >
                                     <Grid2x2
-                                      className="h-3 w-3"
+                                      className="h-3 w-3 text-forest"
                                       aria-hidden="true"
                                     />
-                                    <span>A4 Grid</span>
+                                    <span>A4</span>
                                   </button>
                                 </>
                               ) : (
                                 cPdfChunks.map((ch) => (
                                   <button
-                                    key={`cat-grid-${ch.offset}`}
+                                    key={`cat-pass-${ch.offset}`}
                                     type="button"
                                     disabled={Boolean(exportingKey)}
                                     onClick={() =>
                                       void handleExport({
                                         batchId: batch.batchId,
-                                        format: 'grid_pdf',
+                                        format: batchDefaultDesign,
                                         category: cat.category,
                                         offset: ch.offset,
                                         limit: ch.limit,
@@ -1569,7 +1712,10 @@ export default function AdminQrGeneratorPage() {
                                     }
                                     className="cursor-pointer rounded border border-forest/30 bg-forest-soft px-2 py-1 font-mono text-[10px] font-semibold text-forest hover:border-forest disabled:opacity-50"
                                   >
-                                    A4 {ch.label}
+                                    {batchDefaultDesign === 'lanyard_badge'
+                                      ? 'Lanyard'
+                                      : 'Mobile'}{' '}
+                                    {ch.label}
                                   </button>
                                 ))
                               )}
@@ -1781,25 +1927,25 @@ export default function AdminQrGeneratorPage() {
                                       </td>
                                       <td className="px-3 py-2 text-right">
                                         <div className="inline-flex items-center gap-1.5">
-                                          <button
-                                            type="button"
-                                            disabled={Boolean(exportingKey)}
-                                            onClick={() =>
-                                              void handleExport({
-                                                batchId: batch.batchId,
-                                                format: 'ticket_pdf',
-                                                ticketId: t.ticketId,
-                                              })
-                                            }
-                                            title="Download replacement PDF for this single pass"
-                                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-line bg-paper px-2 py-1 text-[10px] font-semibold text-ink hover:border-forest hover:text-forest disabled:opacity-50"
-                                          >
-                                            <Download
-                                              className="h-3 w-3"
-                                              aria-hidden="true"
-                                            />
-                                            <span>PDF</span>
-                                          </button>
+                                            <button
+                                              type="button"
+                                              disabled={Boolean(exportingKey)}
+                                              onClick={() =>
+                                                void handleExport({
+                                                  batchId: batch.batchId,
+                                                  format: batchDefaultDesign,
+                                                  ticketId: t.ticketId,
+                                                })
+                                              }
+                                              title={`Download single pass (${batchDefaultDesign === 'lanyard_badge' ? 'A6 Lanyard' : 'Mobile Pass'})`}
+                                              className="inline-flex cursor-pointer items-center gap-1 rounded border border-line bg-paper px-2 py-1 text-[10px] font-semibold text-ink hover:border-forest hover:text-forest disabled:opacity-50"
+                                            >
+                                              <Download
+                                                className="h-3 w-3"
+                                                aria-hidden="true"
+                                              />
+                                              <span>PDF</span>
+                                            </button>
                                           {t.ticketStatus === 'valid' && (
                                             <button
                                               type="button"

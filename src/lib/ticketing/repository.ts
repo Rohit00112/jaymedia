@@ -5648,8 +5648,7 @@ export async function generateBulkGuestQrBatch(
   for (const catInput of params.categories) {
     const cleanCategory = catInput.category.trim();
     const codePrefix = buildCategoryCodePrefix(cleanCategory);
-    const guestPrefix =
-      catInput.guestPrefix?.trim() || `${cleanCategory} Guest`;
+    const guestPrefix = catInput.guestPrefix?.trim() || cleanCategory;
 
     categorySummaries.push({
       category: cleanCategory,
@@ -5714,6 +5713,7 @@ export async function generateBulkGuestQrBatch(
     eventName: event.eventName,
     label: params.label.trim(),
     ...(params.notes?.trim() ? { notes: params.notes.trim() } : {}),
+    ticketDesign: params.ticketDesign ?? 'mobile_pass',
     categories: categorySummaries,
     totalQuantity,
     createdByEmail: params.createdByEmail,

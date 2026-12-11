@@ -86,16 +86,21 @@ export async function GET(
       );
     }
 
+    const designParam = searchParams.get('design')?.trim().toLowerCase();
+    const design =
+      designParam === 'lanyard_badge' ? 'lanyard_badge' : 'mobile_pass';
     const pdfBytes = await generateConcertBookingPdf(tickets, undefined, {
       assetBaseUrl: new URL(request.url).origin,
+      design,
     });
     const safeBookingId = sanitizeHeaderFilename(booking.bookingId, 'BOOKING');
+    const fileTag = design === 'lanyard_badge' ? 'LanyardPasses' : 'MobileTickets';
 
     return new Response(Buffer.from(pdfBytes), {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="JAY-MEDIA-${safeBookingId}-Tickets.pdf"`,
+        'Content-Disposition': `attachment; filename="JAY-MEDIA-${safeBookingId}-${fileTag}.pdf"`,
         ...DOWNLOAD_SECURITY_HEADERS,
       },
     });

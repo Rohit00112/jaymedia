@@ -10,19 +10,162 @@ import {
   type PDFPage,
   type RGB,
 } from 'pdf-lib';
-import type { IssuedTicketWithToken, TicketDocument } from '@/lib/ticketing/types';
+import type {
+  IssuedTicketWithToken,
+  TicketDesignType,
+  TicketDocument,
+} from '@/lib/ticketing/types';
 import {
   decryptQrTokenFromStorage,
   verifyDecryptedQrTokenIntegrity,
 } from '@/lib/ticketing/qrToken';
 import { TicketingError } from '@/lib/ticketing/repository';
 
+export type TicketPdfDesign = TicketDesignType;
+
 const globalBrandCache = globalThis as typeof globalThis & {
   __jmmBrandAssetBytes?: {
     jayLogo?: Uint8Array | null;
     astraLogo?: Uint8Array | null;
+    atifPortrait?: Uint8Array | null;
   };
 };
+
+function isAtifAslamEvent(ticket: TicketDocument): boolean {
+  const haystack = `${ticket.eventId ?? ''} ${ticket.eventName ?? ''} ${ticket.artistName ?? ''}`.toLowerCase();
+  return haystack.includes('atif');
+}
+
+function drawRightFadeOverlay(
+  page: PDFPage,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  bgColor: RGB,
+  steps = 18
+): void {
+  const sliceW = width / steps;
+  for (let i = 0; i < steps; i += 1) {
+    const t = (i + 1) / steps;
+    // Smooth quadratic ramp to 1.0 so the right seam melts cleanly into midnight navy
+    const opacity = Math.min(1, t * t);
+    page.drawRectangle({
+      x: x + i * sliceW,
+      y,
+      width: sliceW + 0.35,
+      height,
+      color: bgColor,
+      opacity,
+    });
+  }
+}
+
+function drawQrViewfinderBrackets(
+  page: PDFPage,
+  qrBoxX: number,
+  qrBoxY: number,
+  qrBoxW: number,
+  qrBoxH: number,
+  color: RGB,
+  arm = 10,
+  thickness = 1.7
+): void {
+  page.drawLine({ start: { x: qrBoxX, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + arm, y: qrBoxY + qrBoxH }, thickness, color });
+  page.drawLine({ start: { x: qrBoxX, y: qrBoxY + qrBoxH }, end: { x: qrBoxX, y: qrBoxY + qrBoxH - arm }, thickness, color });
+  page.drawLine({ start: { x: qrBoxX + qrBoxW - arm, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH }, thickness, color });
+  page.drawLine({ start: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH - arm }, thickness, color });
+  page.drawLine({ start: { x: qrBoxX, y: qrBoxY }, end: { x: qrBoxX + arm, y: qrBoxY }, thickness, color });
+  page.drawLine({ start: { x: qrBoxX, y: qrBoxY }, end: { x: qrBoxX, y: qrBoxY + arm }, thickness, color });
+  page.drawLine({ start: { x: qrBoxX + qrBoxW - arm, y: qrBoxY }, end: { x: qrBoxX + qrBoxW, y: qrBoxY }, thickness, color });
+  page.drawLine({ start: { x: qrBoxX + qrBoxW, y: qrBoxY }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + arm }, thickness, color });
+}
+
+function drawCenteredAstraFooter(params: {
+  page: PDFPage;
+  cardX: number;
+  cardY: number;
+  cardW: number;
+  footerH: number;
+  fontBold: PDFFont;
+  fontRegular: PDFFont;
+  astraLogoImg: PDFImage | null;
+  logoSize: number;
+  titleSize: number;
+  detailSize: number;
+}): void {
+  const {
+    page,
+    cardX,
+    cardY,
+    cardW,
+    footerH,
+    fontBold,
+    fontRegular,
+    astraLogoImg,
+    logoSize,
+    titleSize,
+    detailSize,
+  } = params;
+
+  const footerTop = cardY + footerH;
+  page.drawRectangle({
+    x: cardX,
+    y: cardY,
+    width: cardW,
+    height: footerH,
+    color: rgb(1, 1, 1),
+  });
+  page.drawLine({
+    start: { x: cardX, y: footerTop },
+    end: { x: cardX + cardW, y: footerTop },
+    thickness: 0.7,
+    color: rgb(0.87, 0.86, 0.92),
+  });
+
+  const line1 = 'Managed by Astra Technology Horizon Pvt. Ltd.';
+  const line2 = 'astratech.com.np  |  9852048719  |  contact@astratech.com.np';
+  const line1W = fontBold.widthOfTextAtSize(line1, titleSize);
+  const line2W = fontRegular.widthOfTextAtSize(line2, detailSize);
+  const textBlockW = Math.max(line1W, line2W);
+
+  let logoW = 0;
+  let logoH = 0;
+  const gap = astraLogoImg ? 7 : 0;
+  if (astraLogoImg) {
+    logoH = logoSize;
+    const scale = logoH / astraLogoImg.height;
+    logoW = Math.min(logoSize * 1.4, astraLogoImg.width * scale);
+  }
+
+  const totalW = logoW + gap + textBlockW;
+  const startX = cardX + Math.max(8, (cardW - totalW) / 2);
+
+  if (astraLogoImg) {
+    page.drawImage(astraLogoImg, {
+      x: startX,
+      y: cardY + (footerH - logoH) / 2,
+      width: logoW,
+      height: logoH,
+    });
+  }
+
+  const textX = startX + logoW + gap;
+  page.drawText(line1, {
+    x: textX,
+    y: cardY + footerH / 2 + 2.2,
+    size: titleSize,
+    font: fontBold,
+    color: rgb(0.17, 0.21, 0.31),
+  });
+  page.drawText(line2, {
+    x: textX,
+    y: cardY + footerH / 2 - detailSize - 2.5,
+    size: detailSize,
+    font: fontRegular,
+    color: rgb(0.32, 0.36, 0.46),
+  });
+}
 
 function toPdfSafeText(input: string): string {
   return String(input ?? '')
@@ -178,9 +321,9 @@ function drawVectorQrCode(
       page.drawRectangle({
         x: x + (quietModules + runStart) * cell,
         y: drawY,
-        // Small 0.04pt overlap prevents hairline subpixel antialiasing seams on some PDF viewers
-        width: runLen * cell + 0.04,
-        height: cell + 0.04,
+        // Small 0.18pt overlap prevents hairline subpixel antialiasing seams in PDF rasterizers
+        width: runLen * cell + 0.18,
+        height: cell + 0.18,
         color: darkColor,
       });
     }
@@ -376,11 +519,15 @@ async function readPublicAssetBytes(
 
 async function loadBrandAssets(
   pdfDoc: PDFDocument,
-  assetBaseUrl?: string
+  options?: { assetBaseUrl?: string; includeAtifPortrait?: boolean }
 ): Promise<{
   jayLogoImg: PDFImage | null;
   astraLogoImg: PDFImage | null;
+  atifPortraitImg: PDFImage | null;
 }> {
+  const assetBaseUrl = options?.assetBaseUrl;
+  const includeAtifPortrait = options?.includeAtifPortrait ?? false;
+
   if (!globalBrandCache.__jmmBrandAssetBytes) {
     globalBrandCache.__jmmBrandAssetBytes = {};
   }
@@ -398,9 +545,16 @@ async function loadBrandAssets(
       assetBaseUrl
     );
   }
+  if (includeAtifPortrait && cache.atifPortrait === undefined) {
+    cache.atifPortrait = await readPublicAssetBytes(
+      'images/official/atif-aslam-ticket-portrait.jpg',
+      assetBaseUrl
+    );
+  }
 
   let jayLogoImg: PDFImage | null = null;
   let astraLogoImg: PDFImage | null = null;
+  let atifPortraitImg: PDFImage | null = null;
 
   if (cache.jayLogo) {
     try {
@@ -418,10 +572,24 @@ async function loadBrandAssets(
     }
   }
 
-  return { jayLogoImg, astraLogoImg };
+  if (includeAtifPortrait && cache.atifPortrait) {
+    try {
+      atifPortraitImg = await pdfDoc.embedJpg(cache.atifPortrait);
+    } catch {
+      atifPortraitImg = null;
+    }
+  }
+
+  return { jayLogoImg, astraLogoImg, atifPortraitImg };
 }
 
-function appendTicketPage(params: {
+/**
+ * Option 3: Vertical Mobile / Wallet Pass (360 x 620 pt).
+ * Phone-first portrait concert pass featuring Atif Aslam's stage portrait on top-left,
+ * no guest name block, perforated tear seam, centered high-contrast vector QR code,
+ * and full Astra Technology Horizon footer with contact@astratech.com.np.
+ */
+function appendMobilePassPage(params: {
   pdfDoc: PDFDocument;
   ticket: TicketDocument;
   rawToken: string;
@@ -430,7 +598,8 @@ function appendTicketPage(params: {
   fontMono: PDFFont;
   jayLogoImg: PDFImage | null;
   astraLogoImg: PDFImage | null;
-}) {
+  atifPortraitImg: PDFImage | null;
+}): void {
   const {
     pdfDoc,
     ticket,
@@ -440,38 +609,34 @@ function appendTicketPage(params: {
     fontMono,
     jayLogoImg,
     astraLogoImg,
+    atifPortraitImg,
   } = params;
 
-  // Compact horizontal concert boarding-pass size (580 x 300 pt, non-A4)
-  const width = 580;
-  const height = 300;
+  const width = 360;
+  const height = 620;
   const page = pdfDoc.addPage([width, height]);
+  const centerX = width / 2;
 
   const catUpper = toPdfSafeText(ticket.ticketCategory || 'GENERAL').toUpperCase();
   const theme = getCategoryTheme(catUpper);
   const seqNum = ticket.categorySequence ?? ticket.guestNumber ?? 1;
   const paddedSeq = String(seqNum).padStart(4, '0');
-  const stubCode = `${catUpper.slice(0, 15)} #${paddedSeq}`;
+  const stubCode = `${catUpper.slice(0, 18)} #${paddedSeq}`;
+  const isAtif = isAtifAslamEvent(ticket);
+
+  const outerBg = rgb(0.935, 0.935, 0.965);
+  const heroBg = rgb(0.012, 0.035, 0.09); // #030917 midnight stage
+  const gold = rgb(0.95, 0.74, 0.22);
 
   // Outer studio mat background
-  const outerBg = rgb(0.945, 0.945, 0.975);
-  page.drawRectangle({
-    x: 0,
-    y: 0,
-    width,
-    height,
-    color: outerBg,
-  });
+  page.drawRectangle({ x: 0, y: 0, width, height, color: outerBg });
 
-  const cardX = 12;
-  const cardY = 12;
-  const cardW = width - 24; // 556
-  const cardH = height - 24; // 276
-  const cardTop = cardY + cardH; // 288
-  const cardRight = cardX + cardW; // 568
-  const stubX = 392;
-  const stubW = cardRight - stubX; // 176
-  const stubCenterX = stubX + stubW / 2;
+  const cardX = 14;
+  const cardY = 14;
+  const cardW = width - 28; // 332
+  const cardH = height - 28; // 592
+  const cardTop = cardY + cardH; // 606
+  const cardRight = cardX + cardW; // 346
 
   // Soft elevation drop shadow beneath pass
   page.drawRectangle({
@@ -479,7 +644,7 @@ function appendTicketPage(params: {
     y: cardY - 2.5,
     width: cardW,
     height: cardH,
-    color: rgb(0.84, 0.83, 0.9),
+    color: rgb(0.83, 0.82, 0.89),
   });
 
   // Main Pass Card Surface
@@ -493,252 +658,266 @@ function appendTicketPage(params: {
     borderWidth: 1,
   });
 
-  const footerH = 28;
-  const footerLineY = cardY + footerH; // 40
-  const headerH = 74;
-  const headerY = cardTop - headerH; // 214
+  // Layout vertical anchors (y = 0 at bottom)
+  const footerH = 38;
+  const footerTop = cardY + footerH; // 52
+  const tearY = 296;
+  const topBarH = 5;
+  const heroH = 168;
+  const heroTop = cardTop - topBarH; // 601
+  const heroY = heroTop - heroH; // 433
 
-  // Right QR Gate Stub Tinted Background
-  page.drawRectangle({
-    x: stubX,
-    y: footerLineY,
-    width: stubW,
-    height: headerY - footerLineY,
-    color: theme.softTint,
-  });
-
-  // Top Header Band
+  // Top tier color bar
   page.drawRectangle({
     x: cardX,
-    y: headerY,
+    y: heroTop,
     width: cardW,
-    height: headerH,
-    color: rgb(0.12, 0.06, 0.27),
-  });
-
-  // Right header stub accent zone
-  page.drawRectangle({
-    x: stubX,
-    y: headerY,
-    width: stubW,
-    height: headerH,
-    color: rgb(0.08, 0.04, 0.2),
-  });
-
-  // Left vertical tier spine accent across main body + header
-  page.drawRectangle({
-    x: cardX,
-    y: cardY,
-    width: 6,
-    height: cardH,
+    height: topBarH,
     color: theme.stripe,
   });
 
-  // Metallic gold divider strip under header
+  // Dark Stage Hero Band
   page.drawRectangle({
-    x: cardX + 6,
-    y: headerY,
-    width: cardW - 6,
+    x: cardX,
+    y: heroY,
+    width: cardW,
+    height: heroH,
+    color: heroBg,
+  });
+
+  // Left Atif Aslam portrait (exact 3:4 aspect ratio: 126 x 168) with smooth right fade
+  const showPortrait = isAtif && Boolean(atifPortraitImg);
+  let heroTextX = cardX + 18;
+  if (showPortrait && atifPortraitImg) {
+    const portraitW = 126;
+    page.drawImage(atifPortraitImg, {
+      x: cardX,
+      y: heroY,
+      width: portraitW,
+      height: heroH,
+    });
+    drawRightFadeOverlay(page, cardX + portraitW - 28, heroY, 29, heroH, heroBg, 18);
+    heroTextX = cardX + portraitW + 8;
+  }
+
+  // Metallic gold divider strip under hero
+  page.drawRectangle({
+    x: cardX,
+    y: heroY - 2.5,
+    width: cardW,
     height: 2.5,
-    color: rgb(0.95, 0.74, 0.22),
+    color: gold,
   });
 
-  // Brand Logo on Dark Header (Left)
-  let textStartX = cardX + 18;
+  // Hero Top Row: JAY MEDIA logo + Sequence badge
   if (jayLogoImg) {
-    const maxLogoH = 38;
-    const scale = maxLogoH / jayLogoImg.height;
-    const logoW = Math.min(92, jayLogoImg.width * scale);
+    const logoH = 22;
+    const scale = logoH / jayLogoImg.height;
+    const logoW = Math.min(56, jayLogoImg.width * scale);
     page.drawImage(jayLogoImg, {
-      x: cardX + 18,
-      y: headerY + (headerH - maxLogoH) / 2,
+      x: heroTextX,
+      y: heroTop - 32,
       width: logoW,
-      height: maxLogoH,
-    });
-    textStartX = cardX + 18 + logoW + 14;
-  }
-
-  // Header Event Details
-  page.drawText('JAY MEDIA MANAGEMENT PVT. LTD.  |  OFFICIAL EVENT PASS', {
-    x: textStartX,
-    y: cardTop - 16,
-    size: 7.4,
-    font: fontBold,
-    color: rgb(0.97, 0.8, 0.36),
-  });
-
-  const titleParts = splitEventTitle(ticket.eventName);
-  const headlineSize = titleParts.headline.length > 28 ? 11.5 : 13.2;
-  page.drawText(titleParts.headline.slice(0, 40), {
-    x: textStartX,
-    y: cardTop - 34,
-    size: headlineSize,
-    font: fontBold,
-    color: rgb(1, 1, 1),
-  });
-
-  const artistLine = toPdfSafeText(ticket.artistName || '');
-  const subDisplay = titleParts.subtitle
-    ? `${titleParts.subtitle}${artistLine && !titleParts.headline.toLowerCase().includes(artistLine.toLowerCase()) ? `  |  Featuring ${artistLine}` : ''}`
-    : artistLine
-    ? `Featuring ${artistLine}`
-    : '';
-  if (subDisplay) {
-    page.drawText(subDisplay.slice(0, 52), {
-      x: textStartX,
-      y: cardTop - 48.5,
-      size: 8.8,
-      font: fontBold,
-      color: rgb(0.86, 0.83, 0.99),
+      height: logoH,
     });
   }
 
-  page.drawText('OFFICIAL ENTRY CREDENTIAL  |  GATE QR VERIFIED', {
-    x: textStartX,
-    y: cardTop - 62.5,
-    size: 7,
-    font: fontRegular,
-    color: rgb(0.72, 0.69, 0.89),
-  });
-
-  // Right Stub Header (ADMIT ONE + Sequence)
-  const admitText = 'ADMIT ONE';
-  const admitW = fontBold.widthOfTextAtSize(admitText, 8.2);
-  page.drawText(admitText, {
-    x: stubCenterX - admitW / 2,
-    y: cardTop - 22,
-    size: 8.2,
-    font: fontBold,
-    color: rgb(0.97, 0.8, 0.36),
-  });
-
-  const stubSeqLabel = `#${paddedSeq}`;
-  const stubSeqW = fontMono.widthOfTextAtSize(stubSeqLabel, 13);
-  page.drawText(stubSeqLabel, {
-    x: stubCenterX - stubSeqW / 2,
-    y: cardTop - 42,
-    size: 13,
-    font: fontMono,
-    color: rgb(1, 1, 1),
-  });
-
-  const singleText = 'SINGLE ENTRY ONLY';
-  const singleW = fontBold.widthOfTextAtSize(singleText, 6.6);
-  page.drawText(singleText, {
-    x: stubCenterX - singleW / 2,
-    y: cardTop - 58,
-    size: 6.6,
-    font: fontBold,
-    color: rgb(0.75, 0.72, 0.91),
-  });
-
-  // Main Left Body Content
-  const bodyLeftX = cardX + 20;
-
-  // Tier Pill + Official Tag
-  const catLabel = catUpper.slice(0, 26);
-  const catTextW = fontBold.widthOfTextAtSize(catLabel, 9.5);
-  const pillW = Math.min(220, Math.max(108, catTextW + 24));
-  const pillY = headerY - 29;
+  const seqBadgeText = `#${paddedSeq}`;
+  const seqBadgeTextW = fontMono.widthOfTextAtSize(seqBadgeText, 8.8);
+  const seqBadgeW = seqBadgeTextW + 12;
+  const seqBadgeX = cardRight - 14 - seqBadgeW;
+  const seqBadgeY = heroTop - 29;
   page.drawRectangle({
-    x: bodyLeftX,
+    x: seqBadgeX,
+    y: seqBadgeY,
+    width: seqBadgeW,
+    height: 17,
+    color: rgb(0.11, 0.1, 0.17),
+    borderColor: rgb(0.75, 0.58, 0.2),
+    borderWidth: 0.7,
+  });
+  page.drawText(seqBadgeText, {
+    x: seqBadgeX + (seqBadgeW - seqBadgeTextW) / 2,
+    y: seqBadgeY + 5,
+    size: 8.8,
+    font: fontMono,
+    color: rgb(0.97, 0.8, 0.36),
+  });
+
+  // Hero Event Typography
+  if (isAtif) {
+    page.drawText('SUBAH AYE NA TOUR', {
+      x: heroTextX,
+      y: heroTop - 57,
+      size: 7.2,
+      font: fontBold,
+      color: rgb(0.97, 0.8, 0.36),
+    });
+    page.drawText('ATIF ASLAM', {
+      x: heroTextX,
+      y: heroTop - 82,
+      size: 19.5,
+      font: fontBold,
+      color: rgb(1, 1, 1),
+    });
+    page.drawText('LIVE IN NEPAL', {
+      x: heroTextX,
+      y: heroTop - 99,
+      size: 11.2,
+      font: fontBold,
+      color: rgb(0.82, 0.86, 1),
+    });
+    page.drawRectangle({
+      x: heroTextX,
+      y: heroTop - 110,
+      width: 44,
+      height: 1.5,
+      color: gold,
+    });
+    page.drawText('Eastern Echoes', {
+      x: heroTextX,
+      y: heroTop - 125,
+      size: 8.6,
+      font: fontBold,
+      color: rgb(0.89, 0.91, 0.98),
+    });
+  } else {
+    const titleParts = splitEventTitle(ticket.eventName);
+    page.drawText('OFFICIAL LIVE EVENT', {
+      x: heroTextX,
+      y: heroTop - 57,
+      size: 7.2,
+      font: fontBold,
+      color: rgb(0.97, 0.8, 0.36),
+    });
+    const hSize = titleParts.headline.length > 22 ? 13 : 16;
+    page.drawText(titleParts.headline.slice(0, 34), {
+      x: heroTextX,
+      y: heroTop - 80,
+      size: hSize,
+      font: fontBold,
+      color: rgb(1, 1, 1),
+    });
+    if (titleParts.subtitle) {
+      page.drawText(titleParts.subtitle.slice(0, 38), {
+        x: heroTextX,
+        y: heroTop - 98,
+        size: 9.2,
+        font: fontBold,
+        color: rgb(0.82, 0.86, 1),
+      });
+    }
+    page.drawRectangle({
+      x: heroTextX,
+      y: heroTop - 110,
+      width: 44,
+      height: 1.5,
+      color: gold,
+    });
+  }
+
+  page.drawText('JAY MEDIA MANAGEMENT PVT. LTD.', {
+    x: heroTextX,
+    y: heroY + 21,
+    size: 6.7,
+    font: fontBold,
+    color: rgb(0.7, 0.74, 0.88),
+  });
+  page.drawText('OFFICIAL GATE QR CREDENTIAL', {
+    x: heroTextX,
+    y: heroY + 10.5,
+    size: 6.3,
+    font: fontRegular,
+    color: rgb(0.56, 0.62, 0.77),
+  });
+
+  // White Event Details Section (y = 296..430.5)
+  const bodyX = cardX + 18; // 32
+  const bodyRight = cardRight - 18; // 328
+
+  // Category Pill + ADMIT ONE Badge
+  const catLabel = catUpper.slice(0, 22);
+  const catTextW = fontBold.widthOfTextAtSize(catLabel, 10);
+  const pillW = Math.min(190, Math.max(106, catTextW + 24));
+  const pillY = 395;
+  page.drawRectangle({
+    x: bodyX,
     y: pillY,
     width: pillW,
-    height: 21,
+    height: 23,
     color: theme.pillBg,
   });
   page.drawRectangle({
-    x: bodyLeftX,
-    y: pillY + 19,
+    x: bodyX,
+    y: pillY + 20.5,
     width: pillW,
-    height: 2,
+    height: 2.5,
     color: theme.stripe,
   });
   page.drawText(catLabel, {
-    x: bodyLeftX + (pillW - catTextW) / 2,
-    y: pillY + 6.5,
-    size: 9.5,
+    x: bodyX + (pillW - catTextW) / 2,
+    y: pillY + 7.2,
+    size: 10,
     font: fontBold,
     color: rgb(1, 1, 1),
   });
 
-  const validTagText = 'VALID FOR 1 GUEST';
-  const validTagTextW = fontBold.widthOfTextAtSize(validTagText, 7.2);
-  const validTagW = validTagTextW + 18;
-  const validTagX = bodyLeftX + pillW + 10;
-  if (validTagX + validTagW < stubX - 8) {
-    page.drawRectangle({
-      x: validTagX,
-      y: pillY + 1,
-      width: validTagW,
-      height: 19,
-      color: rgb(0.93, 0.99, 0.96),
-      borderColor: rgb(0.68, 0.89, 0.79),
-      borderWidth: 0.7,
-    });
-    page.drawText(validTagText, {
-      x: validTagX + (validTagW - validTagTextW) / 2,
-      y: pillY + 7,
-      size: 7.2,
-      font: fontBold,
-      color: rgb(0.03, 0.44, 0.27),
-    });
-  }
-
-  // Guest Pass Holder
-  const guestDisplay = toPdfSafeText(
-    ticket.guestName || ticket.customerName || 'Guest Pass'
-  ).slice(0, 38);
-  page.drawText('GUEST PASS HOLDER', {
-    x: bodyLeftX,
-    y: pillY - 19,
-    size: 7,
-    font: fontBold,
-    color: rgb(0.46, 0.44, 0.56),
+  const admitTag = 'ADMIT ONE';
+  const admitTagTextW = fontBold.widthOfTextAtSize(admitTag, 7.6);
+  const admitTagW = admitTagTextW + 18;
+  const admitTagX = bodyRight - admitTagW;
+  page.drawRectangle({
+    x: admitTagX,
+    y: pillY + 1.5,
+    width: admitTagW,
+    height: 20,
+    color: rgb(0.93, 0.99, 0.96),
+    borderColor: rgb(0.66, 0.89, 0.78),
+    borderWidth: 0.75,
   });
-  page.drawText(guestDisplay, {
-    x: bodyLeftX,
-    y: pillY - 34,
-    size: guestDisplay.length > 28 ? 10.8 : 12.6,
+  page.drawText(admitTag, {
+    x: admitTagX + (admitTagW - admitTagTextW) / 2,
+    y: pillY + 8,
+    size: 7.6,
     font: fontBold,
-    color: rgb(0.08, 0.09, 0.16),
+    color: rgb(0.03, 0.44, 0.27),
   });
 
-  // Soft Horizontal Metadata Divider
+  // Divider 1
   page.drawLine({
-    start: { x: bodyLeftX, y: pillY - 43 },
-    end: { x: stubX - 16, y: pillY - 43 },
+    start: { x: bodyX, y: 382 },
+    end: { x: bodyRight, y: 382 },
     thickness: 0.6,
     color: rgb(0.89, 0.88, 0.94),
   });
 
-  // Structured 2-Column Metadata Row (Date & Show Time | Venue)
-  const col2X = bodyLeftX + 186;
+  // 2-Column Metadata Row (Date & Show Time | Venue)
   const dateParts = splitDateDisplay(ticket.eventDateDisplay);
   const venueParts = splitVenueParts(ticket.venue);
+  const col2X = bodyX + 158;
 
   page.drawText('DATE & SHOW TIME', {
-    x: bodyLeftX,
-    y: pillY - 56,
-    size: 7,
+    x: bodyX,
+    y: 367,
+    size: 6.9,
     font: fontBold,
     color: rgb(0.46, 0.44, 0.56),
   });
-  page.drawText(dateParts.primary.slice(0, 28), {
-    x: bodyLeftX,
-    y: pillY - 68.5,
-    size: 8.6,
+  page.drawText(dateParts.primary.slice(0, 24), {
+    x: bodyX,
+    y: 352.5,
+    size: 10,
     font: fontBold,
-    color: rgb(0.11, 0.12, 0.2),
+    color: rgb(0.09, 0.1, 0.18),
   });
   page.drawText(
     toPdfSafeText(
       `${ticket.eventTime || '6:00 PM Onwards'}${dateParts.secondary ? ` ${dateParts.secondary}` : ''}`
-    ).slice(0, 32),
+    ).slice(0, 28),
     {
-      x: bodyLeftX,
-      y: pillY - 79.5,
-      size: 7.5,
+      x: bodyX,
+      y: 340,
+      size: 7.8,
       font: fontRegular,
       color: rgb(0.38, 0.4, 0.49),
     }
@@ -746,85 +925,479 @@ function appendTicketPage(params: {
 
   page.drawText('VENUE', {
     x: col2X,
-    y: pillY - 56,
-    size: 7,
+    y: 367,
+    size: 6.9,
     font: fontBold,
     color: rgb(0.46, 0.44, 0.56),
   });
-  page.drawText(venueParts.primary.slice(0, 26), {
+  page.drawText(venueParts.primary.slice(0, 22), {
     x: col2X,
-    y: pillY - 68.5,
-    size: 8.6,
+    y: 352.5,
+    size: 10,
     font: fontBold,
-    color: rgb(0.11, 0.12, 0.2),
+    color: rgb(0.09, 0.1, 0.18),
   });
-  page.drawText(venueParts.secondary.slice(0, 28), {
+  page.drawText(venueParts.secondary.slice(0, 24), {
     x: col2X,
-    y: pillY - 79.5,
-    size: 7.5,
+    y: 340,
+    size: 7.8,
     font: fontRegular,
     color: rgb(0.38, 0.4, 0.49),
   });
 
-  // Soft Horizontal Metadata Divider 2
+  // Divider 2
   page.drawLine({
-    start: { x: bodyLeftX, y: pillY - 88 },
-    end: { x: stubX - 16, y: pillY - 88 },
+    start: { x: bodyX, y: 327 },
+    end: { x: bodyRight, y: 327 },
     thickness: 0.6,
     color: rgb(0.89, 0.88, 0.94),
   });
 
-  // Admission Status + Ticket Number + Entry Rule
+  // Entry Security Rule Row
   page.drawCircle({
-    x: bodyLeftX + 3,
-    y: footerLineY + 34,
-    size: 2.6,
+    x: bodyX + 3.5,
+    y: 313,
+    size: 2.8,
     color: rgb(0.05, 0.6, 0.36),
   });
-  page.drawText('Single Entry Scan  |  Locks automatically on first gate scan', {
-    x: bodyLeftX + 10,
-    y: footerLineY + 31.5,
+  page.drawText('Single Entry Only  |  Locks automatically on first gate scan', {
+    x: bodyX + 11,
+    y: 310.3,
     size: 7.9,
     font: fontBold,
     color: rgb(0.04, 0.44, 0.27),
   });
 
-  const uniqueTicketNo = toPdfSafeText(ticket.ticketId || '').slice(0, 38);
-  if (uniqueTicketNo) {
-    page.drawText(`Ticket No: ${uniqueTicketNo}`, {
-      x: bodyLeftX,
-      y: footerLineY + 19,
-      size: 7,
-      font: fontMono,
-      color: rgb(0.42, 0.44, 0.54),
+  // Tinted QR Gate Zone (y = 52..296)
+  page.drawRectangle({
+    x: cardX,
+    y: footerTop,
+    width: cardW,
+    height: tearY - footerTop,
+    color: theme.softTint,
+  });
+
+  // Horizontal Perforation Tear Line
+  for (let px = cardX + 12; px < cardRight - 10; px += 8) {
+    page.drawLine({
+      start: { x: px, y: tearY },
+      end: { x: Math.min(px + 4, cardRight - 10), y: tearY },
+      thickness: 0.9,
+      color: rgb(0.76, 0.74, 0.86),
     });
   }
 
-  page.drawText('Show this QR at the entry gate. No re-entry after scan.', {
-    x: bodyLeftX,
-    y: footerLineY + 7.5,
-    size: 7.4,
-    font: fontRegular,
-    color: rgb(0.42, 0.44, 0.52),
+  // QR Zone Content
+  const scanHeading = 'SHOW THIS QR CODE AT THE ENTRY GATE';
+  const scanHeadingW = fontBold.widthOfTextAtSize(scanHeading, 7.6);
+  page.drawText(scanHeading, {
+    x: centerX - scanHeadingW / 2,
+    y: tearY - 22,
+    size: 7.6,
+    font: fontBold,
+    color: rgb(0.24, 0.18, 0.45),
   });
 
-  // Right Zone: High-Contrast Vector QR Box with Viewfinder Corner Brackets
+  const qrSize = 152;
+  const qrPad = 8;
+  const qrBoxW = qrSize + qrPad * 2; // 168
+  const qrBoxH = qrSize + qrPad * 2; // 168
+  const qrBoxX = centerX - qrBoxW / 2;
+  const qrBoxY = 98;
+
+  page.drawRectangle({
+    x: qrBoxX,
+    y: qrBoxY,
+    width: qrBoxW,
+    height: qrBoxH,
+    color: rgb(1, 1, 1),
+    borderColor: rgb(0.84, 0.82, 0.92),
+    borderWidth: 0.85,
+  });
+
+  drawVectorQrCode(page, rawToken, {
+    x: qrBoxX + qrPad,
+    y: qrBoxY + qrPad,
+    size: qrSize,
+    quietModules: 2,
+    darkColor: rgb(0.06, 0.09, 0.16),
+    errorCorrectionLevel: 'H',
+  });
+
+  drawQrViewfinderBrackets(page, qrBoxX, qrBoxY, qrBoxW, qrBoxH, theme.bracket, 11, 1.8);
+
+  const uniqueTicketNo = toPdfSafeText(ticket.ticketId || '').slice(0, 38);
+  if (uniqueTicketNo) {
+    const tIdW = fontMono.widthOfTextAtSize(uniqueTicketNo, 8.6);
+    page.drawText(uniqueTicketNo, {
+      x: centerX - tIdW / 2,
+      y: 80,
+      size: 8.6,
+      font: fontMono,
+      color: rgb(0.18, 0.12, 0.42),
+    });
+  }
+
+  const subCaption = `${stubCode}  |  NO RE-ENTRY AFTER SCAN`;
+  const subCaptionW = fontBold.widthOfTextAtSize(subCaption, 7.1);
+  page.drawText(subCaption, {
+    x: centerX - subCaptionW / 2,
+    y: 65,
+    size: 7.1,
+    font: fontBold,
+    color: rgb(0.4, 0.42, 0.52),
+  });
+
+  // Full Astra Technology Horizon Footer with contact@astratech.com.np
+  drawCenteredAstraFooter({
+    page,
+    cardX,
+    cardY,
+    cardW,
+    footerH,
+    fontBold,
+    fontRegular,
+    astraLogoImg,
+    logoSize: 18,
+    titleSize: 7.4,
+    detailSize: 6.7,
+  });
+
+  // Stroke clean card outer border BEFORE die-cut notches so notches cleanly punch through
+  page.drawRectangle({
+    x: cardX,
+    y: cardY,
+    width: cardW,
+    height: cardH,
+    borderColor: rgb(0.81, 0.79, 0.9),
+    borderWidth: 1,
+  });
+
+  // Die-Cut Circular Perforation Notches on Left & Right of Tear Seam
+  page.drawCircle({
+    x: cardX,
+    y: tearY,
+    size: 7.5,
+    color: outerBg,
+    borderColor: rgb(0.81, 0.79, 0.9),
+    borderWidth: 0.9,
+  });
+  page.drawCircle({
+    x: cardRight,
+    y: tearY,
+    size: 7.5,
+    color: outerBg,
+    borderColor: rgb(0.81, 0.79, 0.9),
+    borderWidth: 0.9,
+  });
+  page.drawRectangle({ x: 0, y: tearY - 10, width: cardX - 0.5, height: 20, color: outerBg });
+  page.drawRectangle({ x: cardRight + 0.5, y: tearY - 10, width: width - cardRight, height: 20, color: outerBg });
+}
+
+/**
+ * Option 4: A6 VIP / Crew Lanyard Hanging Badge (298 x 420 pt).
+ * Built for PVC lanyard pouches and physical hanging credentials with top punch-slot guide,
+ * bold tier header, Atif Aslam stage hero band, no guest name block, crisp vector QR code,
+ * and full Astra Technology Horizon footer with contact@astratech.com.np.
+ */
+function appendLanyardBadgePage(params: {
+  pdfDoc: PDFDocument;
+  ticket: TicketDocument;
+  rawToken: string;
+  fontRegular: PDFFont;
+  fontBold: PDFFont;
+  fontMono: PDFFont;
+  jayLogoImg: PDFImage | null;
+  astraLogoImg: PDFImage | null;
+  atifPortraitImg: PDFImage | null;
+}): void {
+  const {
+    pdfDoc,
+    ticket,
+    rawToken,
+    fontRegular,
+    fontBold,
+    fontMono,
+    jayLogoImg,
+    astraLogoImg,
+    atifPortraitImg,
+  } = params;
+
+  const width = 298;
+  const height = 420;
+  const page = pdfDoc.addPage([width, height]);
+  const centerX = width / 2;
+
+  const catUpper = toPdfSafeText(ticket.ticketCategory || 'GENERAL').toUpperCase();
+  const theme = getCategoryTheme(catUpper);
+  const seqNum = ticket.categorySequence ?? ticket.guestNumber ?? 1;
+  const paddedSeq = String(seqNum).padStart(4, '0');
+  const isAtif = isAtifAslamEvent(ticket);
+
+  const outerBg = rgb(0.935, 0.935, 0.965);
+  const heroBg = rgb(0.012, 0.035, 0.09); // #030917 midnight stage
+  const gold = rgb(0.95, 0.74, 0.22);
+
+  // Outer mat
+  page.drawRectangle({ x: 0, y: 0, width, height, color: outerBg });
+
+  const cardX = 10;
+  const cardY = 10;
+  const cardW = width - 20; // 278
+  const cardH = height - 20; // 400
+  const cardTop = cardY + cardH; // 410
+
+  // Soft shadow
+  page.drawRectangle({
+    x: cardX + 2,
+    y: cardY - 2,
+    width: cardW,
+    height: cardH,
+    color: rgb(0.83, 0.82, 0.89),
+  });
+
+  // Base white card
+  page.drawRectangle({
+    x: cardX,
+    y: cardY,
+    width: cardW,
+    height: cardH,
+    color: rgb(1, 1, 1),
+  });
+
+  const footerH = 36;
+  const footerTop = cardY + footerH; // 46
+  const topBandH = 64;
+  const topBandY = cardTop - topBandH; // 346
+  const heroH = 116;
+  const heroTop = topBandY - 3; // 343
+  const heroY = heroTop - heroH; // 227
+
+  // Top Lanyard Tier Header Band
+  page.drawRectangle({
+    x: cardX,
+    y: topBandY,
+    width: cardW,
+    height: topBandH,
+    color: theme.pillBg,
+  });
+  page.drawRectangle({
+    x: cardX,
+    y: heroTop,
+    width: cardW,
+    height: 3,
+    color: theme.stripe,
+  });
+
+  // Lanyard Punch-Slot Cut Guide (pill cutout centered near top)
+  const slotW = 42;
+  const slotH = 8;
+  const slotR = slotH / 2;
+  const slotY = cardTop - 16;
+  page.drawCircle({
+    x: centerX - slotW / 2 + slotR,
+    y: slotY + slotR,
+    size: slotR,
+    color: outerBg,
+    borderColor: rgb(0.25, 0.25, 0.35),
+    borderWidth: 0.7,
+  });
+  page.drawCircle({
+    x: centerX + slotW / 2 - slotR,
+    y: slotY + slotR,
+    size: slotR,
+    color: outerBg,
+    borderColor: rgb(0.25, 0.25, 0.35),
+    borderWidth: 0.7,
+  });
+  page.drawRectangle({
+    x: centerX - slotW / 2 + slotR,
+    y: slotY,
+    width: slotW - slotH,
+    height: slotH,
+    color: outerBg,
+  });
+  page.drawLine({
+    start: { x: centerX - slotW / 2 + slotR, y: slotY + slotH },
+    end: { x: centerX + slotW / 2 - slotR, y: slotY + slotH },
+    thickness: 0.7,
+    color: rgb(0.25, 0.25, 0.35),
+  });
+  page.drawLine({
+    start: { x: centerX - slotW / 2 + slotR, y: slotY },
+    end: { x: centerX + slotW / 2 - slotR, y: slotY },
+    thickness: 0.7,
+    color: rgb(0.25, 0.25, 0.35),
+  });
+
+  // Centered Bold Category Tier Label
+  const catLabel = catUpper.slice(0, 22);
+  const tierFontSize = catLabel.length > 15 ? 11.4 : 13.5;
+  const catTextW = fontBold.widthOfTextAtSize(catLabel, tierFontSize);
+  page.drawText(catLabel, {
+    x: centerX - catTextW / 2,
+    y: topBandY + 23.5,
+    size: tierFontSize,
+    font: fontBold,
+    color: rgb(1, 1, 1),
+  });
+
+  const passMeta = `PASS #${paddedSeq}  |  ADMIT ONE  |  SINGLE ENTRY`;
+  const passMetaW = fontMono.widthOfTextAtSize(passMeta, 7.2);
+  page.drawText(passMeta, {
+    x: centerX - passMetaW / 2,
+    y: topBandY + 9,
+    size: 7.2,
+    font: fontMono,
+    color: rgb(0.96, 0.96, 0.99),
+  });
+
+  // Dark Stage Hero Band with Atif Portrait
+  page.drawRectangle({
+    x: cardX,
+    y: heroY,
+    width: cardW,
+    height: heroH,
+    color: heroBg,
+  });
+
+  const showPortrait = isAtif && Boolean(atifPortraitImg);
+  let heroTextX = cardX + 14;
+  if (showPortrait && atifPortraitImg) {
+    // Exact 3:4 portrait aspect ratio (87 x 116)
+    const portraitW = 87;
+    page.drawImage(atifPortraitImg, {
+      x: cardX,
+      y: heroY,
+      width: portraitW,
+      height: heroH,
+    });
+    drawRightFadeOverlay(page, cardX + portraitW - 22, heroY, 23, heroH, heroBg, 16);
+    heroTextX = cardX + portraitW + 6;
+  }
+
+  // Gold divider under hero band
+  page.drawRectangle({
+    x: cardX,
+    y: heroY - 2.2,
+    width: cardW,
+    height: 2.2,
+    color: gold,
+  });
+
+  if (jayLogoImg) {
+    const logoH = 18;
+    const scale = logoH / jayLogoImg.height;
+    const logoW = Math.min(46, jayLogoImg.width * scale);
+    page.drawImage(jayLogoImg, {
+      x: heroTextX,
+      y: heroTop - 27,
+      width: logoW,
+      height: logoH,
+    });
+  }
+
+  const dateParts = splitDateDisplay(ticket.eventDateDisplay);
+  const venueParts = splitVenueParts(ticket.venue);
+
+  if (isAtif) {
+    page.drawText('SUBAH AYE NA TOUR', {
+      x: heroTextX,
+      y: heroTop - 42,
+      size: 6.4,
+      font: fontBold,
+      color: rgb(0.97, 0.8, 0.36),
+    });
+    page.drawText('ATIF ASLAM', {
+      x: heroTextX,
+      y: heroTop - 60,
+      size: 15,
+      font: fontBold,
+      color: rgb(1, 1, 1),
+    });
+    page.drawText('LIVE IN NEPAL', {
+      x: heroTextX,
+      y: heroTop - 73,
+      size: 8.8,
+      font: fontBold,
+      color: rgb(0.82, 0.86, 1),
+    });
+  } else {
+    const titleParts = splitEventTitle(ticket.eventName);
+    page.drawText('OFFICIAL EVENT PASS', {
+      x: heroTextX,
+      y: heroTop - 42,
+      size: 6.4,
+      font: fontBold,
+      color: rgb(0.97, 0.8, 0.36),
+    });
+    page.drawText(titleParts.headline.slice(0, 26), {
+      x: heroTextX,
+      y: heroTop - 60,
+      size: titleParts.headline.length > 18 ? 11 : 13,
+      font: fontBold,
+      color: rgb(1, 1, 1),
+    });
+    if (titleParts.subtitle) {
+      page.drawText(titleParts.subtitle.slice(0, 30), {
+        x: heroTextX,
+        y: heroTop - 73,
+        size: 7.8,
+        font: fontBold,
+        color: rgb(0.82, 0.86, 1),
+      });
+    }
+  }
+
+  const rawDateTimeLine = toPdfSafeText(
+    `${dateParts.primary} | ${ticket.eventTime || '6:00 PM'}`
+  );
+  const maxHeroDateW = cardX + cardW - 10 - heroTextX;
+  const dateFontSize =
+    fontBold.widthOfTextAtSize(rawDateTimeLine, 7.1) <= maxHeroDateW ? 7.1 : 6.4;
+  page.drawText(rawDateTimeLine.slice(0, 42), {
+    x: heroTextX,
+    y: heroY + 23,
+    size: dateFontSize,
+    font: fontBold,
+    color: rgb(0.95, 0.96, 1),
+  });
+  page.drawText(
+    toPdfSafeText(`${venueParts.primary}, ${venueParts.secondary}`).slice(0, 42),
+    {
+      x: heroTextX,
+      y: heroY + 11.5,
+      size: 6.8,
+      font: fontRegular,
+      color: rgb(0.75, 0.8, 0.93),
+    }
+  );
+
+  // Tinted QR Gate Zone (y = 46..224.8)
+  page.drawRectangle({
+    x: cardX,
+    y: footerTop,
+    width: cardW,
+    height: heroY - 2.2 - footerTop,
+    color: theme.softTint,
+  });
+
   const scanHeader = 'SCAN AT ENTRY GATE';
   const scanHeaderW = fontBold.widthOfTextAtSize(scanHeader, 7.2);
   page.drawText(scanHeader, {
-    x: stubCenterX - scanHeaderW / 2,
-    y: headerY - 16,
+    x: centerX - scanHeaderW / 2,
+    y: heroY - 16,
     size: 7.2,
     font: fontBold,
     color: rgb(0.24, 0.18, 0.45),
   });
 
-  const qrSize = 122;
+  const qrSize = 114;
   const qrPad = 6;
-  const qrBoxW = qrSize + qrPad * 2; // 134
-  const qrBoxH = qrSize + qrPad * 2; // 134
-  const qrBoxX = stubCenterX - qrBoxW / 2;
-  const qrBoxY = footerLineY + 22; // 62 .. 196
+  const qrBoxW = qrSize + qrPad * 2; // 126
+  const qrBoxH = qrSize + qrPad * 2; // 126
+  const qrBoxX = centerX - qrBoxW / 2;
+  const qrBoxY = 78;
 
   page.drawRectangle({
     x: qrBoxX,
@@ -845,105 +1418,73 @@ function appendTicketPage(params: {
     errorCorrectionLevel: 'H',
   });
 
-  // 4 Viewfinder Corner Brackets around QR Frame
-  const arm = 9;
-  const bColor = theme.bracket;
-  const bThick = 1.6;
-  page.drawLine({ start: { x: qrBoxX, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + arm, y: qrBoxY + qrBoxH }, thickness: bThick, color: bColor });
-  page.drawLine({ start: { x: qrBoxX, y: qrBoxY + qrBoxH }, end: { x: qrBoxX, y: qrBoxY + qrBoxH - arm }, thickness: bThick, color: bColor });
-  page.drawLine({ start: { x: qrBoxX + qrBoxW - arm, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH }, thickness: bThick, color: bColor });
-  page.drawLine({ start: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + qrBoxH - arm }, thickness: bThick, color: bColor });
-  page.drawLine({ start: { x: qrBoxX, y: qrBoxY }, end: { x: qrBoxX + arm, y: qrBoxY }, thickness: bThick, color: bColor });
-  page.drawLine({ start: { x: qrBoxX, y: qrBoxY }, end: { x: qrBoxX, y: qrBoxY + arm }, thickness: bThick, color: bColor });
-  page.drawLine({ start: { x: qrBoxX + qrBoxW - arm, y: qrBoxY }, end: { x: qrBoxX + qrBoxW, y: qrBoxY }, thickness: bThick, color: bColor });
-  page.drawLine({ start: { x: qrBoxX + qrBoxW, y: qrBoxY }, end: { x: qrBoxX + qrBoxW, y: qrBoxY + arm }, thickness: bThick, color: bColor });
+  drawQrViewfinderBrackets(page, qrBoxX, qrBoxY, qrBoxW, qrBoxH, theme.bracket, 9, 1.6);
 
-  // Stub Sequence Caption beneath QR
-  const captionW = fontMono.widthOfTextAtSize(stubCode, 7.4);
-  page.drawText(stubCode, {
-    x: stubCenterX - captionW / 2,
-    y: footerLineY + 9,
-    size: 7.4,
-    font: fontMono,
-    color: rgb(0.18, 0.12, 0.42),
-  });
-
-  // Vertical Perforation Line separating Pass Body & QR Stub
-  for (let py = footerLineY + 6; py < headerY - 4; py += 7) {
-    page.drawLine({
-      start: { x: stubX, y: py },
-      end: { x: stubX, y: Math.min(py + 3.5, headerY - 4) },
-      thickness: 0.9,
-      color: rgb(0.77, 0.75, 0.87),
+  const uniqueTicketNo = toPdfSafeText(ticket.ticketId || '').slice(0, 34);
+  if (uniqueTicketNo) {
+    const tIdW = fontMono.widthOfTextAtSize(uniqueTicketNo, 7.6);
+    page.drawText(uniqueTicketNo, {
+      x: centerX - tIdW / 2,
+      y: 64.5,
+      size: 7.6,
+      font: fontMono,
+      color: rgb(0.18, 0.12, 0.42),
     });
   }
 
-  // Astra Technology Horizon Footer Strip (Full Width)
-  page.drawLine({
-    start: { x: cardX + 12, y: footerLineY },
-    end: { x: cardRight - 12, y: footerLineY },
-    thickness: 0.7,
-    color: rgb(0.88, 0.87, 0.93),
+  const ruleText = 'Single Entry Only  |  Locks automatically on first scan';
+  const ruleTextW = fontBold.widthOfTextAtSize(ruleText, 6.5);
+  page.drawText(ruleText, {
+    x: centerX - ruleTextW / 2,
+    y: 53,
+    size: 6.5,
+    font: fontBold,
+    color: rgb(0.04, 0.44, 0.27),
   });
 
-  let footerTextX = bodyLeftX;
-  if (astraLogoImg) {
-    const astraH = 16;
-    const scale = astraH / astraLogoImg.height;
-    const astraW = Math.min(24, astraLogoImg.width * scale);
-    page.drawImage(astraLogoImg, {
-      x: bodyLeftX,
-      y: cardY + 6,
-      width: astraW,
-      height: astraH,
-    });
-    footerTextX = bodyLeftX + astraW + 7;
-  }
-
-  page.drawText(
-    'Managed by Astra Technology Horizon Pvt. Ltd. | astratech.com.np | 9852048719 | contact@astratech.com.np',
-    {
-      x: footerTextX,
-      y: cardY + 10.5,
-      size: 7.1,
-      font: fontBold,
-      color: rgb(0.24, 0.28, 0.38),
-    }
-  );
-
-  // Die-Cut Circular Perforation Notches on Top & Bottom of Stub Seam
-  page.drawCircle({
-    x: stubX,
-    y: cardTop,
-    size: 7,
-    color: outerBg,
-    borderColor: rgb(0.81, 0.79, 0.9),
-    borderWidth: 0.9,
+  // Full Astra Technology Horizon Footer with contact@astratech.com.np
+  drawCenteredAstraFooter({
+    page,
+    cardX,
+    cardY,
+    cardW,
+    footerH,
+    fontBold,
+    fontRegular,
+    astraLogoImg,
+    logoSize: 15,
+    titleSize: 6.6,
+    detailSize: 5.9,
   });
-  page.drawCircle({
-    x: stubX,
+
+  // Clean outer card border
+  page.drawRectangle({
+    x: cardX,
     y: cardY,
-    size: 7,
-    color: outerBg,
+    width: cardW,
+    height: cardH,
     borderColor: rgb(0.81, 0.79, 0.9),
-    borderWidth: 0.9,
+    borderWidth: 1,
   });
-  page.drawRectangle({ x: stubX - 10, y: cardTop + 0.6, width: 20, height: height - cardTop, color: outerBg });
-  page.drawRectangle({ x: stubX - 10, y: 0, width: 20, height: cardY - 0.6, color: outerBg });
 }
 
 /**
- * Generates a compact multi-page PDF containing one individual vector-QR pass card per guest ticket.
+ * Generates a multi-page PDF containing one individual vector-QR pass per ticket
+ * in either Mobile / Wallet Pass format (`mobile_pass`, 360x620pt) or
+ * A6 Lanyard Hanging Badge format (`lanyard_badge`, 298x420pt).
  */
 export async function generateConcertBookingPdf(
   tickets: TicketDocument[],
   issuedWithTokens?: IssuedTicketWithToken[],
-  options?: { assetBaseUrl?: string }
+  options?: { assetBaseUrl?: string; design?: TicketPdfDesign }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const first = tickets[0];
+  const design: TicketPdfDesign = options?.design ?? 'mobile_pass';
+  const designTitle = design === 'lanyard_badge' ? 'Lanyard Passes' : 'E-Tickets';
+
   pdfDoc.setTitle(
-    `JAY MEDIA E-Tickets - ${toPdfSafeText(first?.bookingId || 'Booking')}`
+    `JAY MEDIA ${designTitle} - ${toPdfSafeText(first?.bookingId || 'Booking')}`
   );
   pdfDoc.setAuthor('JAY MEDIA Management Pvt. Ltd.');
   pdfDoc.setSubject(toPdfSafeText(first?.eventName || 'Event Pass'));
@@ -952,9 +1493,13 @@ export async function generateConcertBookingPdf(
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
 
-  const { jayLogoImg, astraLogoImg } = await loadBrandAssets(
+  const needsAtifPortrait = tickets.some((t) => isAtifAslamEvent(t));
+  const { jayLogoImg, astraLogoImg, atifPortraitImg } = await loadBrandAssets(
     pdfDoc,
-    options?.assetBaseUrl
+    {
+      assetBaseUrl: options?.assetBaseUrl,
+      includeAtifPortrait: needsAtifPortrait,
+    }
   );
 
   const tokenByTicketId = new Map<string, string>();
@@ -969,7 +1514,7 @@ export async function generateConcertBookingPdf(
       ticket,
       tokenByTicketId.get(ticket.ticketId)
     );
-    appendTicketPage({
+    const pageArgs = {
       pdfDoc,
       ticket,
       rawToken,
@@ -978,7 +1523,14 @@ export async function generateConcertBookingPdf(
       fontMono,
       jayLogoImg,
       astraLogoImg,
-    });
+      atifPortraitImg,
+    };
+
+    if (design === 'lanyard_badge') {
+      appendLanyardBadgePage(pageArgs);
+    } else {
+      appendMobilePassPage(pageArgs);
+    }
   }
 
   return pdfDoc.save();
@@ -987,7 +1539,7 @@ export async function generateConcertBookingPdf(
 export async function generateConcertTicketPdf(
   ticket: TicketDocument,
   rawToken?: string,
-  options?: { assetBaseUrl?: string }
+  options?: { assetBaseUrl?: string; design?: TicketPdfDesign }
 ): Promise<Uint8Array> {
   return generateConcertBookingPdf(
     [ticket],
@@ -1018,7 +1570,9 @@ export async function generateCompactQrGridPdf(
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
-  const { astraLogoImg } = await loadBrandAssets(pdfDoc, options?.assetBaseUrl);
+  const { astraLogoImg } = await loadBrandAssets(pdfDoc, {
+    assetBaseUrl: options?.assetBaseUrl,
+  });
 
   const tokenByTicketId = new Map<string, string>();
   if (issuedWithTokens) {
@@ -1109,21 +1663,23 @@ export async function generateCompactQrGridPdf(
         errorCorrectionLevel: 'H',
       });
 
-      const guestLine = toPdfSafeText(ticket.guestName || 'Guest').slice(0, 26);
-      page.drawText(guestLine, {
+      const eventHeading = toPdfSafeText(
+        ticket.eventName || 'JAY MEDIA Official Event'
+      ).slice(0, 26);
+      page.drawText(eventHeading, {
         x: cellX + 8,
         y: qrY - 12,
-        size: 8.5,
+        size: 7.8,
         font: fontBold,
         color: rgb(0.08, 0.1, 0.16),
       });
 
-      page.drawText('JAY MEDIA MANAGEMENT PVT. LTD.', {
+      page.drawText('ADMIT ONE  |  SINGLE ENTRY ONLY', {
         x: cellX + 8,
         y: qrY - 22,
-        size: 6.4,
+        size: 6.2,
         font: fontBold,
-        color: rgb(0.32, 0.34, 0.44),
+        color: rgb(0.04, 0.44, 0.27),
       });
 
       const gridTicketNo = toPdfSafeText(ticket.ticketId || '').slice(0, 30);

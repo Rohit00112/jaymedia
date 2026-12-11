@@ -60,7 +60,10 @@ export async function sendVerifiedBookingTicketsEmail(
   ).replace(/\/+$/, '');
 
   try {
-    const pdfBytes = await generateConcertBookingPdf(tickets, issuedWithTokens);
+    const pdfBytes = await generateConcertBookingPdf(tickets, issuedWithTokens, {
+      assetBaseUrl: appUrl,
+      design: 'mobile_pass',
+    });
 
     const transporter = nodemailer.createTransport({
       host,

@@ -112,9 +112,9 @@ export async function GET(
     const maxForFormat =
       format === 'zip'
         ? MAX_ZIP_EXPORT_COUNT
-        : format === 'ticket_pdf' || format === 'grid_pdf'
-        ? MAX_PDF_EXPORT_COUNT
-        : totalMatching;
+        : format === 'csv'
+        ? totalMatching
+        : MAX_PDF_EXPORT_COUNT;
 
     const effectiveLimit =
       requestedLimit > 0
@@ -274,15 +274,29 @@ export async function GET(
       });
     }
 
-    // Default: Compact individual concert pass PDF (580 x 300 pt per pass)
+    const designParam = (searchParams.get('design') || '').trim().toLowerCase();
+    const explicitDesign =
+      format === 'lanyard_badge' || designParam === 'lanyard_badge'
+        ? 'lanyard_badge'
+        : format === 'mobile_pass' || designParam === 'mobile_pass'
+        ? 'mobile_pass'
+        : null;
+    const resolvedDesign =
+      explicitDesign ??
+      (batch.ticketDesign === 'lanyard_badge' ? 'lanyard_badge' : 'mobile_pass');
+
+    // Individual concert pass PDF in Mobile / Wallet Pass (Option 3) or A6 Lanyard Badge (Option 4)
     const pdfBytes = await generateConcertBookingPdf(sliceTickets, undefined, {
       assetBaseUrl: url.origin,
+      design: resolvedDesign,
     });
+    const designFileTag =
+      resolvedDesign === 'lanyard_badge' ? 'LanyardBadges' : 'MobilePasses';
     return new Response(Buffer.from(pdfBytes), {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${rangeSuffix}-Tickets.pdf"`,
+        'Content-Disposition': `attachment; filename="JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${rangeSuffix}-${designFileTag}.pdf"`,
         ...commonHeaders,
       },
     });

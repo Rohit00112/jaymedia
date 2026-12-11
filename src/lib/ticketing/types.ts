@@ -523,12 +523,17 @@ export interface QrBatchScanStats {
   >;
 }
 
+export type TicketDesignType = 'mobile_pass' | 'lanyard_badge';
+
+export const ticketDesignSchema = z.enum(['mobile_pass', 'lanyard_badge']);
+
 export interface QrBatchDocument {
   batchId: string;
   eventId: string;
   eventName: string;
   label: string;
   notes?: string;
+  ticketDesign?: TicketDesignType;
   categories: QrBatchCategorySummary[];
   totalQuantity: number;
   createdByEmail: string;
@@ -553,6 +558,7 @@ export const createQrBatchRequestSchema = z
     eventId: z.string().trim().min(1).optional(),
     label: z.string().trim().min(2, { message: 'Batch label is required.' }).max(120),
     notes: z.string().trim().max(400).optional(),
+    ticketDesign: ticketDesignSchema.optional(),
     categories: z
       .array(qrBatchCategoryInputSchema)
       .min(1, { message: 'Add at least one ticket category.' })
