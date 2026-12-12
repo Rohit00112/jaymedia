@@ -1124,99 +1124,151 @@ export default function AdminQrGeneratorPage() {
                   key={batch.batchId}
                   className="rounded-lg border border-line bg-card p-5 shadow-2xs"
                 >
-                  <div className="flex flex-col justify-between gap-4 border-b border-line pb-4 lg:flex-row lg:items-start">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-bold text-ink">
-                          {batch.batchId}
-                        </span>
-                        <span
-                          className={cn(
-                            'rounded px-2 py-0.5 text-[10px] font-bold uppercase',
-                            batch.status === 'active'
-                              ? 'bg-forest-soft text-forest'
-                              : 'bg-rose-100 text-rose-800'
-                          )}
-                        >
-                          {batch.status}
-                        </span>
-                        <span className="inline-flex items-center gap-1 rounded border border-line bg-paper px-2 py-0.5 font-mono text-[10px] font-semibold text-ink">
-                          {batchDefaultDesign === 'lanyard_badge' ? (
-                            <IdCard className="h-3 w-3 text-forest" aria-hidden="true" />
-                          ) : (
-                            <Smartphone className="h-3 w-3 text-forest" aria-hidden="true" />
-                          )}
-                          <span>
-                            {batchDefaultDesign === 'lanyard_badge'
-                              ? 'A6 Lanyard'
-                              : 'Mobile Pass'}
+                  <div className="border-b border-line pb-4">
+                    {/* Top Row: Batch Identity (left) + Inspect / Cancel Controls (right) */}
+                    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-bold text-ink">
+                            {batch.batchId}
                           </span>
-                        </span>
-                        <span className="rounded bg-paper-deep px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
-                          {batch.totalQuantity.toLocaleString()} issued
-                        </span>
-                        <span
-                          className={cn(
-                            'rounded px-2 py-0.5 font-mono text-[11px] font-bold',
-                            scanned > 0
-                              ? 'bg-forest-soft text-forest'
-                              : 'bg-paper-deep text-muted'
-                          )}
-                        >
-                          {scanned.toLocaleString()} scanned ({progressPct}%)
-                        </span>
-                        {cancelled > 0 && (
-                          <span className="rounded bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-800">
-                            {cancelled.toLocaleString()} cancelled
+                          <span
+                            className={cn(
+                              'rounded px-2 py-0.5 text-[10px] font-bold uppercase',
+                              batch.status === 'active'
+                                ? 'bg-forest-soft text-forest'
+                                : 'bg-rose-100 text-rose-800'
+                            )}
+                          >
+                            {batch.status}
                           </span>
-                        )}
-                      </div>
-                      <h3 className="mt-1.5 text-base font-semibold text-ink">
-                        {batch.label}
-                      </h3>
-                      <p className="text-xs text-muted">
-                        Created {formatDateTime(batch.createdAt)} by{' '}
-                        {batch.createdByEmail}
-                        {batch.notes ? ` | ${batch.notes}` : ''}
-                      </p>
+                          <span className="inline-flex items-center gap-1 rounded border border-line bg-paper px-2 py-0.5 font-mono text-[10px] font-semibold text-ink">
+                            {batchDefaultDesign === 'lanyard_badge' ? (
+                              <IdCard className="h-3 w-3 text-forest" aria-hidden="true" />
+                            ) : (
+                              <Smartphone className="h-3 w-3 text-forest" aria-hidden="true" />
+                            )}
+                            <span>
+                              {batchDefaultDesign === 'lanyard_badge'
+                                ? 'A6 Lanyard'
+                                : 'Mobile Pass'}
+                            </span>
+                          </span>
+                          <span className="rounded bg-paper-deep px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                            {batch.totalQuantity.toLocaleString()} issued
+                          </span>
+                          <span
+                            className={cn(
+                              'rounded px-2 py-0.5 font-mono text-[11px] font-bold',
+                              scanned > 0
+                                ? 'bg-forest-soft text-forest'
+                                : 'bg-paper-deep text-muted'
+                            )}
+                          >
+                            {scanned.toLocaleString()} scanned ({progressPct}%)
+                          </span>
+                          {cancelled > 0 && (
+                            <span className="rounded bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-800">
+                              {cancelled.toLocaleString()} cancelled
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="mt-1.5 text-base font-semibold text-ink">
+                          {batch.label}
+                        </h3>
+                        <p className="text-xs text-muted">
+                          Created {formatDateTime(batch.createdAt)} by{' '}
+                          {batch.createdByEmail}
+                          {batch.notes ? ` | ${batch.notes}` : ''}
+                        </p>
 
-                      {/* Progress Bar */}
-                      <div className="mt-3 max-w-md">
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-paper-deep">
-                          <div
-                            className="h-full rounded-full bg-forest transition-all duration-300"
-                            style={{ width: `${progressPct}%` }}
-                          />
+                        {/* Progress Bar */}
+                        <div className="mt-3 max-w-md">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-paper-deep">
+                            <div
+                              className="h-full rounded-full bg-forest transition-all duration-300"
+                              style={{ width: `${progressPct}%` }}
+                            />
+                          </div>
+                          <div className="mt-1 flex justify-between gap-4 font-mono text-[10px] text-muted">
+                            <span>{scanned.toLocaleString()} entered</span>
+                            <span>{valid.toLocaleString()} remaining valid</span>
+                          </div>
                         </div>
-                        <div className="mt-1 flex justify-between font-mono text-[10px] text-muted">
-                          <span>{scanned.toLocaleString()} entered</span>
-                          <span>{valid.toLocaleString()} remaining valid</span>
-                        </div>
+                      </div>
+
+                      {/* Compact Lifecycle Actions */}
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleToggleInspectBatch(batch.batchId)
+                          }
+                          className={cn(
+                            'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition',
+                            expandedBatchId === batch.batchId
+                              ? 'border-forest/40 bg-forest-soft text-forest'
+                              : 'border-line bg-paper text-ink hover:border-forest hover:text-forest'
+                          )}
+                        >
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Inspect Passes ({scanned})</span>
+                          {expandedBatchId === batch.batchId ? (
+                            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+
+                        {batch.status === 'active' ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleCancelBatch(batch)}
+                            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-rose-800 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <XCircle
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>Cancel Batch</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDeleteBatch(batch)}
+                            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-white transition hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Trash2
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>Delete Batch</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {/* Full-Batch Export & Lifecycle Buttons */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleToggleInspectBatch(batch.batchId)
-                        }
-                        className={cn(
-                          'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition',
-                          expandedBatchId === batch.batchId
-                            ? 'border-forest/40 bg-forest-soft text-forest'
-                            : 'border-line bg-paper text-ink hover:border-forest hover:text-forest'
-                        )}
-                      >
-                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Inspect Passes ({scanned})</span>
-                        {expandedBatchId === batch.batchId ? (
-                          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                      </button>
+                    {/* Full-Width Export Toolbar Row */}
+                    <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line/70 pt-3.5">
+                      <span className="mr-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+                        Export:
+                      </span>
 
                       {pdfChunks.length === 0 && (
                         <>
@@ -1233,7 +1285,7 @@ export default function AdminQrGeneratorPage() {
                             }
                             title="Portrait 360x620pt Mobile / Wallet Pass PDF with Atif Aslam hero"
                             className={cn(
-                              'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50',
+                              'inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-50',
                               batchDefaultDesign === 'mobile_pass'
                                 ? 'bg-forest text-white hover:bg-accent-hover'
                                 : 'border border-forest/35 bg-forest-soft text-forest hover:border-forest'
@@ -1268,7 +1320,7 @@ export default function AdminQrGeneratorPage() {
                             }
                             title="A6 298x420pt Lanyard Hanging Badge PDF with punch-slot guide"
                             className={cn(
-                              'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50',
+                              'inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-50',
                               batchDefaultDesign === 'lanyard_badge'
                                 ? 'bg-forest text-white hover:bg-accent-hover'
                                 : 'border border-forest/35 bg-forest-soft text-forest hover:border-forest'
@@ -1302,7 +1354,7 @@ export default function AdminQrGeneratorPage() {
                               })
                             }
                             title="A4 3x4 (12 passes per page) ready for bulk cutting"
-                            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
+                            className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {exportingKey?.startsWith(
                               `${batch.batchId}:grid_pdf:ALL:`
@@ -1334,7 +1386,7 @@ export default function AdminQrGeneratorPage() {
                               format: 'zip',
                             })
                           }
-                          className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
+                          className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {exportingKey?.startsWith(
                             `${batch.batchId}:zip:ALL:`
@@ -1366,7 +1418,7 @@ export default function AdminQrGeneratorPage() {
                           })
                         }
                         title="Safe spreadsheet without raw secret QR tokens"
-                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {exportingKey ===
                         `${batch.batchId}:csv:ALL::aud:0` ? (
@@ -1396,7 +1448,7 @@ export default function AdminQrGeneratorPage() {
                           })
                         }
                         title="Includes raw cryptographic QR payload tokens for external print vendors"
-                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-ink transition hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {exportingKey ===
                         `${batch.batchId}:csv:ALL::tok:0` ? (
@@ -1412,48 +1464,6 @@ export default function AdminQrGeneratorPage() {
                         )}
                         <span>Vendor CSV</span>
                       </button>
-
-                      {batch.status === 'active' ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleCancelBatch(batch)}
-                          className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {isBusy ? (
-                            <Loader2
-                              className="h-3.5 w-3.5 animate-spin"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <XCircle
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span>Cancel Batch</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleDeleteBatch(batch)}
-                          className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {isBusy ? (
-                            <Loader2
-                              className="h-3.5 w-3.5 animate-spin"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <Trash2
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span>Delete Batch</span>
-                        </button>
-                      )}
                     </div>
                   </div>
 
@@ -1594,8 +1604,8 @@ export default function AdminQrGeneratorPage() {
                           key={`${batch.batchId}-${cat.category}-${catIdx}`}
                           className="flex flex-col justify-between gap-3 rounded-lg border border-line bg-paper-deep/30 p-3.5"
                         >
-                          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
-                            <div>
+                          <div className="flex flex-col gap-2.5">
+                            <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="text-sm font-bold text-ink">
                                   {cat.category}
