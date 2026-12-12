@@ -25,7 +25,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/firebase/auth-context';
 import { DEFAULT_CONCERT_EVENT_ID } from '@/lib/ticketing/seed';
-import type { ScannerDocument } from '@/lib/ticketing/types';
+import {
+  DEFAULT_TEAM_ACCESS_CATEGORIES,
+  TEAM_SCANNER_LOCATION_PRESETS,
+  type ScannerDocument,
+} from '@/lib/ticketing/types';
 import { cn } from '@/lib/utils';
 
 interface EventOption {
@@ -33,13 +37,20 @@ interface EventOption {
   title: string;
 }
 
-const GATE_PRESETS: Array<{ id: string; name: string }> = [
+const GATE_PRESETS: Array<{
+  id: string;
+  name: string;
+  defaultCategories?: string[];
+}> = [
   { id: 'GATE-1', name: 'Gate 1 - Main North' },
   { id: 'GATE-2', name: 'Gate 2 - East Entry' },
   { id: 'GATE-3', name: 'Gate 3 - South Entry' },
   { id: 'GATE-4', name: 'Gate 4 - West Entry' },
-  { id: 'VIP-GATE', name: 'VIP & Lounge Gate' },
-  { id: 'MEDIA-GATE', name: 'Media & Crew Gate' },
+  ...TEAM_SCANNER_LOCATION_PRESETS.map((p) => ({
+    id: p.id,
+    name: p.name,
+    defaultCategories: [...p.defaultCategories],
+  })),
 ];
 
 function formatLastScan(iso?: string | null): string {
@@ -93,6 +104,10 @@ export default function AdminScannersPage() {
   const [showCreatePassword, setShowCreatePassword] = useState(false);
   const [assignedGateId, setAssignedGateId] = useState('GATE-1');
   const [assignedGateName, setAssignedGateName] = useState('Gate 1 - Main North');
+  const [allowedCategories, setAllowedCategories] = useState<string[]>([
+    ...DEFAULT_TEAM_ACCESS_CATEGORIES,
+  ]);
+  const [customCategoryDraft, setCustomCategoryDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Table filter & per-row busy states
@@ -107,6 +122,10 @@ export default function AdminScannersPage() {
   const [editName, setEditName] = useState('');
   const [editGateId, setEditGateId] = useState('');
   const [editGateName, setEditGateName] = useState('');
+  const [editAllowedCategories, setEditAllowedCategories] = useState<string[]>(
+    []
+  );
+  const [editCustomCategoryDraft, setEditCustomCategoryDraft] = useState('');
   const [editEventId, setEditEventId] = useState(DEFAULT_CONCERT_EVENT_ID);
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -245,6 +264,24 @@ export default function AdminScannersPage() {
     if (!preset) return;
     setAssignedGateId(preset.id);
     setAssignedGateName(preset.name);
+    if (preset.defaultCategories && preset.defaultCategories.length > 0) {
+      setAllowedCategories([...preset.defaultCategories]);
+    } else {
+      setAllowedCategories([...DEFAULT_TEAM_ACCESS_CATEGORIES]);
+    }
+  };
+
+  const toggleCategorySelection = (
+    cat: string,
+    current: string[],
+    setter: (next: string[]) => void
+  ) => {
+    const exists = current.some((c) => c.toLowerCase() === cat.toLowerCase());
+    if (exists) {
+      setter(current.filter((c) => c.toLowerCase() !== cat.toLowerCase()));
+    } else {
+      setter([...current, cat]);
+    }
   };
 
   const handleCreateScanner = async (e: React.FormEvent) => {
@@ -266,6 +303,7 @@ export default function AdminScannersPage() {
           password: password || undefined,
           assignedGateId: assignedGateId.trim(),
           assignedGateName: assignedGateName.trim(),
+          allowedAccessCategories: allowedCategories,
           eventId: selectedEventId,
         }),
       });
@@ -301,6 +339,12 @@ export default function AdminScannersPage() {
     setEditName(scanner.scannerName);
     setEditGateId(scanner.assignedGateId);
     setEditGateName(scanner.assignedGateName);
+    setEditAllowedCategories(
+      scanner.allowedAccessCategories && scanner.allowedAccessCategories.length > 0
+        ? [...scanner.allowedAccessCategories]
+        : [...DEFAULT_TEAM_ACCESS_CATEGORIES]
+    );
+    setEditCustomCategoryDraft('');
     setEditEventId(scanner.eventId || DEFAULT_CONCERT_EVENT_ID);
   };
 
@@ -322,6 +366,7 @@ export default function AdminScannersPage() {
           scannerName: editName.trim(),
           assignedGateId: editGateId.trim(),
           assignedGateName: editGateName.trim(),
+          allowedAccessCategories: editAllowedCategories,
           eventId: editEventId,
         }),
       });
@@ -805,6 +850,71 @@ export default function AdminScannersPage() {
           </div>
         </div>
 
+        <div className="mt-4 rounded-lg border border-line bg-paper-deep/60 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+              Authorized Team ID Access Categories at This Location
+            </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={customCategoryDraft}
+                onChange={(e) => setCustomCategoryDraft(e.target.value)}
+                placeholder="+ Custom category"
+                className="w-36 rounded border border-line bg-card px-2 py-1 text-xs text-ink focus:border-forest focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = customCategoryDraft.trim();
+                  if (!clean) return;
+                  if (
+                    !allowedCategories.some(
+                      (c) => c.toLowerCase() === clean.toLowerCase()
+                    )
+                  ) {
+                    setAllowedCategories((prev) => [...prev, clean]);
+                  }
+                  setCustomCategoryDraft('');
+                }}
+                className="cursor-pointer rounded border border-forest/30 bg-forest-soft px-2 py-1 text-[11px] font-semibold text-forest hover:border-forest"
+              >
+                Add
+              </button>
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {Array.from(
+              new Set([...DEFAULT_TEAM_ACCESS_CATEGORIES, ...allowedCategories])
+            ).map((cat) => {
+              const selected = allowedCategories.some(
+                (c) => c.toLowerCase() === cat.toLowerCase()
+              );
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() =>
+                    toggleCategorySelection(
+                      cat,
+                      allowedCategories,
+                      setAllowedCategories
+                    )
+                  }
+                  className={cn(
+                    'cursor-pointer rounded-md border px-2.5 py-1 text-xs font-semibold transition',
+                    selected
+                      ? 'border-forest bg-forest text-white'
+                      : 'border-line bg-card text-muted hover:border-forest hover:text-ink'
+                  )}
+                >
+                  {cat}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="mt-4 flex justify-end">
           <button
             type="submit"
@@ -922,6 +1032,26 @@ export default function AdminScannersPage() {
                         <div className="font-mono text-xs text-muted">
                           {scanner.assignedGateId}
                         </div>
+                        {scanner.allowedAccessCategories &&
+                          scanner.allowedAccessCategories.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {scanner.allowedAccessCategories
+                                .slice(0, 4)
+                                .map((cat) => (
+                                  <span
+                                    key={cat}
+                                    className="rounded border border-forest/20 bg-forest-soft px-1.5 py-0.5 text-[10px] font-semibold text-forest"
+                                  >
+                                    {cat}
+                                  </span>
+                                ))}
+                              {scanner.allowedAccessCategories.length > 4 && (
+                                <span className="rounded border border-line bg-paper px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+                                  +{scanner.allowedAccessCategories.length - 4}
+                                </span>
+                              )}
+                            </div>
+                          )}
                       </td>
                       <td className="px-5 py-4 font-mono text-xs">
                         <span className="font-semibold text-forest">
@@ -1159,6 +1289,72 @@ export default function AdminScannersPage() {
                     onChange={(e) => setEditGateName(e.target.value)}
                     className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink focus:border-forest focus:bg-card focus:outline-none"
                   />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+                  Authorized Team Access Categories
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {Array.from(
+                    new Set([
+                      ...DEFAULT_TEAM_ACCESS_CATEGORIES,
+                      ...editAllowedCategories,
+                    ])
+                  ).map((cat) => {
+                    const selected = editAllowedCategories.some(
+                      (c) => c.toLowerCase() === cat.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() =>
+                          toggleCategorySelection(
+                            cat,
+                            editAllowedCategories,
+                            setEditAllowedCategories
+                          )
+                        }
+                        className={cn(
+                          'cursor-pointer rounded border px-2 py-1 text-xs font-semibold transition',
+                          selected
+                            ? 'border-forest bg-forest text-white'
+                            : 'border-line bg-paper text-muted hover:border-forest'
+                        )}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mt-2 flex gap-1.5">
+                  <input
+                    type="text"
+                    value={editCustomCategoryDraft}
+                    onChange={(e) => setEditCustomCategoryDraft(e.target.value)}
+                    placeholder="Add custom category..."
+                    className="flex-1 rounded border border-line bg-paper px-2.5 py-1.5 text-xs text-ink focus:border-forest focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = editCustomCategoryDraft.trim();
+                      if (!clean) return;
+                      if (
+                        !editAllowedCategories.some(
+                          (c) => c.toLowerCase() === clean.toLowerCase()
+                        )
+                      ) {
+                        setEditAllowedCategories((prev) => [...prev, clean]);
+                      }
+                      setEditCustomCategoryDraft('');
+                    }}
+                    className="cursor-pointer rounded border border-forest/30 bg-forest-soft px-2.5 py-1 text-xs font-semibold text-forest hover:border-forest"
+                  >
+                    + Add
+                  </button>
                 </div>
               </div>
 

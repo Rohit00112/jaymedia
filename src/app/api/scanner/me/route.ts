@@ -1,6 +1,10 @@
 import { connection, NextResponse } from 'next/server';
 import { verifyScannerRequest } from '@/lib/backend/auth';
 import { getScannerLogs, TicketingError } from '@/lib/ticketing/repository';
+import {
+  listTeamAccessScanLogs,
+  resolveScannerRequiredCategories,
+} from '@/lib/ticketing/teamAccessRepository';
 
 export async function GET(request: Request) {
   await connection();
@@ -14,11 +18,20 @@ export async function GET(request: Request) {
       );
     }
 
-    const recentLogs = await getScannerLogs(auth.scanner.scannerId, 30);
+    const [recentLogs, allTeamLogs] = await Promise.all([
+      getScannerLogs(auth.scanner.scannerId, 30),
+      listTeamAccessScanLogs(auth.scanner.eventId),
+    ]);
+
+    const recentTeamLogs = allTeamLogs
+      .filter((l) => l.scannerId === auth.scanner!.scannerId)
+      .slice(0, 30);
 
     return NextResponse.json({
       scanner: auth.scanner,
+      requiredTeamCategories: resolveScannerRequiredCategories(auth.scanner),
       recentLogs,
+      recentTeamLogs,
     });
   } catch (error) {
     if (error instanceof TicketingError) {

@@ -9,11 +9,14 @@ import {
   CameraOff,
   CheckCircle2,
   Clock,
+  IdCard,
   KeyRound,
   Loader2,
   LogOut,
+  Phone,
   RefreshCw,
   ScanLine,
+  ShieldAlert,
   ShieldCheck,
   Volume2,
   VolumeX,
@@ -29,10 +32,14 @@ import type {
   ScanLogDocument,
   ScanResultType,
   ScannerDocument,
+  TeamAccessScanLogDocument,
+  TeamScanDirection,
+  VerifyTeamMemberScanResponse,
 } from '@/lib/ticketing/types';
 import QrCameraScanner from './components/QrCameraScanner';
 
 interface VerifyTicketScanResponse {
+  scanType?: 'guest_ticket';
   valid: boolean;
   statusCode: number;
   scanResult: ScanResultType;
@@ -65,18 +72,29 @@ interface VerifyTicketScanResponse {
   };
 }
 
+type UnifiedScanResponse =
+  | VerifyTicketScanResponse
+  | VerifyTeamMemberScanResponse;
+
 type ScanUiStatus =
   | 'READY'
   | 'CAMERA_ACTIVE'
   | 'VERIFYING'
   | 'SUCCESS'
   | 'ALREADY_SCANNED'
+  | 'WARNING'
   | 'REJECTED'
   | 'NETWORK_ERROR';
 
 interface NetworkFailureState {
   tokenAttempted: string;
   message: string;
+}
+
+function isTeamScanResponse(
+  res: UnifiedScanResponse | null
+): res is VerifyTeamMemberScanResponse {
+  return Boolean(res && res.scanType === 'team_member');
 }
 
 function formatDateTime(iso?: string | null): string {
@@ -92,6 +110,13 @@ function formatDateTime(iso?: string | null): string {
   });
 }
 
+function getInitials(name?: string | null): string {
+  const parts = (name || 'JM').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'JM';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
+}
+
 /**
  * Synthesizes crisp gate feedback tones using the Web Audio API (zero external audio files).
  */
@@ -99,7 +124,10 @@ function playScanFeedback(
   kind: 'success' | 'duplicate' | 'error',
   soundEnabled: boolean
 ) {
-  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.vibrate === 'function'
+  ) {
     try {
       if (kind === 'success') navigator.vibrate(80);
       else if (kind === 'duplicate') navigator.vibrate([120, 70, 120]);
@@ -166,7 +194,16 @@ export default function GateScannerPage() {
   const { user, loading: authLoading, logout } = useAuth();
 
   const [scanner, setScanner] = useState<ScannerDocument | null>(null);
+  const [requiredTeamCategories, setRequiredTeamCategories] = useState<
+    string[]
+  >([]);
   const [recentLogs, setRecentLogs] = useState<ScanLogDocument[]>([]);
+  const [recentTeamLogs, setRecentTeamLogs] = useState<
+    TeamAccessScanLogDocument[]
+  >([]);
+  const [activityTab, setActivityTab] = useState<'all' | 'team' | 'guests'>(
+    'all'
+  );
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileError, setProfileError] = useState('');
 
@@ -180,7 +217,7 @@ export default function GateScannerPage() {
   const [isOnline, setIsOnline] = useState(true);
 
   const [verifying, setVerifying] = useState(false);
-  const [scanResult, setScanResult] = useState<VerifyTicketScanResponse | null>(
+  const [scanResult, setScanResult] = useState<UnifiedScanResponse | null>(
     null
   );
   const [networkError, setNetworkError] = useState<NetworkFailureState | null>(
@@ -249,7 +286,15 @@ export default function GateScannerPage() {
       }
 
       setScanner(data.scanner as ScannerDocument);
+      setRequiredTeamCategories(
+        Array.isArray(data.requiredTeamCategories)
+          ? (data.requiredTeamCategories as string[])
+          : []
+      );
       setRecentLogs((data.recentLogs as ScanLogDocument[]) ?? []);
+      setRecentTeamLogs(
+        (data.recentTeamLogs as TeamAccessScanLogDocument[]) ?? []
+      );
     } catch {
       setProfileError(
         'Unable to reach scanner server. Check gate network connectivity.'
@@ -297,14 +342,26 @@ export default function GateScannerPage() {
 
   // Keep manual input focused in Handheld USB/Bluetooth Barcode Scanner Mode
   useEffect(() => {
-    if (handheldMode && !cameraActive && !scanResult && !networkError && !verifying) {
+    if (
+      handheldMode &&
+      !cameraActive &&
+      !scanResult &&
+      !networkError &&
+      !verifying
+    ) {
       manualInputRef.current?.focus();
     }
   }, [handheldMode, cameraActive, scanResult, networkError, verifying]);
 
-  // Automatically prepare for the next scan after a green SUCCESS screen
+  const isCurrentScanGreen =
+    Boolean(scanResult) &&
+    (isTeamScanResponse(scanResult)
+      ? scanResult.statusColor === 'GREEN'
+      : scanResult?.scanResult === 'SUCCESS');
+
+  // Automatically prepare for the next scan after a green SUCCESS / ACCESS GRANTED screen
   useEffect(() => {
-    if (!scanResult || scanResult.scanResult !== 'SUCCESS') {
+    if (!isCurrentScanGreen) {
       return;
     }
 
@@ -325,7 +382,7 @@ export default function GateScannerPage() {
     return () => {
       window.clearInterval(countdownInterval);
     };
-  }, [scanResult, handheldMode]);
+  }, [isCurrentScanGreen, handheldMode]);
 
   const verifySubmittedToken = useCallback(
     async (rawInput: string) => {
@@ -353,13 +410,23 @@ export default function GateScannerPage() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,
           },
-          body: JSON.stringify({ token: trimmed }),
+          body: JSON.stringify({
+            token: trimmed,
+            direction: 'IN' satisfies TeamScanDirection,
+          }),
         });
 
         const data = (await res
           .json()
-          .catch(() => null)) as VerifyTicketScanResponse | null;
-        if (!data || typeof data.scanResult !== 'string') {
+          .catch(() => null)) as UnifiedScanResponse | null;
+
+        const hasValidShape =
+          data &&
+          (data.scanType === 'team_member'
+            ? typeof data.scanOutcome === 'string'
+            : typeof (data as VerifyTicketScanResponse).scanResult === 'string');
+
+        if (!hasValidShape || !data) {
           playScanFeedback('error', soundEnabled);
           setNetworkError({
             tokenAttempted: trimmed,
@@ -368,6 +435,48 @@ export default function GateScannerPage() {
           return;
         }
 
+        if (isTeamScanResponse(data)) {
+          if (data.statusColor === 'GREEN') {
+            playScanFeedback('success', soundEnabled);
+            setAutoResetSeconds(4);
+          } else if (data.statusColor === 'YELLOW') {
+            playScanFeedback('duplicate', soundEnabled);
+          } else {
+            playScanFeedback('error', soundEnabled);
+          }
+
+          setScanResult(data);
+          setManualToken('');
+
+          if (data.logEntry) {
+            const tEntry = data.logEntry;
+            setRecentTeamLogs((prev) =>
+              [tEntry, ...prev.filter((l) => l.scanId !== tEntry.scanId)].slice(
+                0,
+                30
+              )
+            );
+          }
+          setScanner((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              totalScans: (prev.totalScans || 0) + 1,
+              teamEntriesCount:
+                data.scanOutcome === 'ACCESS_GRANTED'
+                  ? (prev.teamEntriesCount || 0) + 1
+                  : prev.teamEntriesCount || 0,
+              teamDeniedCount:
+                data.scanOutcome !== 'ACCESS_GRANTED'
+                  ? (prev.teamDeniedCount || 0) + 1
+                  : prev.teamDeniedCount || 0,
+              lastScanAt: data.timestamp,
+            };
+          });
+          return;
+        }
+
+        // Guest Concert Ticket response
         if (data.scanResult === 'SUCCESS') {
           playScanFeedback('success', soundEnabled);
           setAutoResetSeconds(4);
@@ -380,7 +489,6 @@ export default function GateScannerPage() {
         setScanResult(data);
         setManualToken('');
 
-        // Update local counters and recent feed directly without an extra /api/scanner/me round-trip
         if (data.updatedCounters) {
           const counters = data.updatedCounters;
           setScanner((prev) =>
@@ -434,6 +542,10 @@ export default function GateScannerPage() {
   let currentUiStatus: ScanUiStatus = 'READY';
   if (networkError) {
     currentUiStatus = 'NETWORK_ERROR';
+  } else if (isTeamScanResponse(scanResult)) {
+    if (scanResult.statusColor === 'GREEN') currentUiStatus = 'SUCCESS';
+    else if (scanResult.statusColor === 'YELLOW') currentUiStatus = 'WARNING';
+    else currentUiStatus = 'REJECTED';
   } else if (scanResult?.scanResult === 'SUCCESS') {
     currentUiStatus = 'SUCCESS';
   } else if (scanResult?.scanResult === 'ALREADY_USED') {
@@ -499,10 +611,42 @@ export default function GateScannerPage() {
   }
 
   const overlayPaused = Boolean(verifying || scanResult || networkError);
-  const isDuplicateOverlay =
-    !networkError && scanResult?.scanResult === 'ALREADY_USED';
-  const isSuccessOverlay =
-    !networkError && scanResult?.scanResult === 'SUCCESS';
+  const teamOverlay = isTeamScanResponse(scanResult) ? scanResult : null;
+  const ticketOverlay =
+    scanResult && !isTeamScanResponse(scanResult) ? scanResult : null;
+
+  const overlayColorMode: 'GREEN' | 'YELLOW' | 'RED' = networkError
+    ? 'RED'
+    : teamOverlay
+    ? teamOverlay.statusColor
+    : ticketOverlay?.scanResult === 'SUCCESS'
+    ? 'GREEN'
+    : ticketOverlay?.scanResult === 'ALREADY_USED'
+    ? 'YELLOW'
+    : 'RED';
+
+  // Combined recent activity feed
+  const unifiedFeed = [
+    ...recentTeamLogs.map((t) => ({
+      kind: 'team' as const,
+      id: t.scanId,
+      timestamp: t.timestamp,
+      teamLog: t,
+    })),
+    ...recentLogs.map((g) => ({
+      kind: 'guest' as const,
+      id: g.scanId,
+      timestamp: g.timestamp,
+      guestLog: g,
+    })),
+  ]
+    .filter((item) => {
+      if (activityTab === 'team') return item.kind === 'team';
+      if (activityTab === 'guests') return item.kind === 'guest';
+      return true;
+    })
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+    .slice(0, 20);
 
   return (
     <div className="min-h-screen bg-paper-deep pb-16 text-ink">
@@ -541,10 +685,12 @@ export default function GateScannerPage() {
           <div className="flex shrink-0 items-center gap-1.5">
             <span
               className={`rounded border px-2 py-1 font-mono text-[10px] font-bold uppercase tracking-wider ${
-                currentUiStatus === 'CAMERA_ACTIVE'
+                currentUiStatus === 'CAMERA_ACTIVE' ||
+                currentUiStatus === 'SUCCESS'
                   ? 'border-forest/25 bg-forest-soft text-forest'
                   : currentUiStatus === 'VERIFYING' ||
-                    currentUiStatus === 'ALREADY_SCANNED'
+                    currentUiStatus === 'ALREADY_SCANNED' ||
+                    currentUiStatus === 'WARNING'
                   ? 'border-amber-200 bg-amber-50 text-amber-900'
                   : currentUiStatus === 'NETWORK_ERROR' ||
                     currentUiStatus === 'REJECTED'
@@ -598,7 +744,7 @@ export default function GateScannerPage() {
             <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
               Device is offline. QR verification requires an active connection
-              to prevent duplicate entry.
+              to verify permissions and record entries.
             </span>
           </div>
         )}
@@ -608,7 +754,7 @@ export default function GateScannerPage() {
           <div className="rounded-lg border border-line bg-card p-4">
             <div className="flex items-center justify-between">
               <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
-                Accepted
+                Guest Entries
               </p>
               <span
                 className="h-2 w-2 rounded-full bg-forest"
@@ -618,27 +764,37 @@ export default function GateScannerPage() {
             <p className="mono mt-2 text-2xl font-bold text-forest">
               {scanner.successfulEntries}
             </p>
-          </div>
-
-          <div className="rounded-lg border border-line bg-card p-4">
-            <div className="flex items-center justify-between">
-              <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
-                Already Scanned
-              </p>
-              <span
-                className="h-2 w-2 rounded-full bg-amber-600"
-                aria-hidden="true"
-              />
-            </div>
-            <p className="mono mt-2 text-2xl font-bold text-amber-800">
-              {scanner.duplicateScans ?? 0}
+            <p className="mt-0.5 font-mono text-[10px] text-muted">
+              {scanner.duplicateScans ?? 0} dup • {scanner.rejectedScans} rej
             </p>
           </div>
 
           <div className="rounded-lg border border-line bg-card p-4">
             <div className="flex items-center justify-between">
               <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
-                Rejected
+                Team IN / OUT
+              </p>
+              <span
+                className="h-2 w-2 rounded-full bg-emerald-600"
+                aria-hidden="true"
+              />
+            </div>
+            <p className="mono mt-2 text-2xl font-bold text-ink">
+              {scanner.teamEntriesCount ?? 0}
+              <span className="mx-1 text-sm font-normal text-muted">/</span>
+              <span className="text-lg text-muted">
+                {scanner.teamExitsCount ?? 0}
+              </span>
+            </p>
+            <p className="mt-0.5 font-mono text-[10px] text-muted">
+              Entries / Exits
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-line bg-card p-4">
+            <div className="flex items-center justify-between">
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
+                Team Denied
               </p>
               <span
                 className="h-2 w-2 rounded-full bg-rose-700"
@@ -646,15 +802,18 @@ export default function GateScannerPage() {
               />
             </div>
             <p className="mono mt-2 text-2xl font-bold text-rose-800">
-              {scanner.rejectedScans}
+              {scanner.teamDeniedCount ?? 0}
+            </p>
+            <p className="mt-0.5 font-mono text-[10px] text-muted">
+              Zone / Inactive
             </p>
           </div>
 
           <div className="rounded-lg border border-forest bg-forest p-4 text-cream">
             <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-gold">
-              Assigned Gate
+              Location
             </p>
-            <p className="mono mt-1.5 truncate text-base font-bold text-white">
+            <p className="mono mt-1.5 truncate text-sm font-bold text-white">
               {scanner.assignedGateId}
             </p>
             <p className="mt-0.5 truncate font-mono text-[11px] text-cream/80">
@@ -663,17 +822,40 @@ export default function GateScannerPage() {
           </div>
         </section>
 
+        {/* Team Access IN / OUT Mode & Location Permissions Bar */}
+        <section className="rounded-lg border border-line bg-card p-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <IdCard className="h-4 w-4 text-forest" aria-hidden="true" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-ink">
+                  Team ID Multi-Entry / Exit Mode
+                </h2>
+              </div>
+              <p className="mt-0.5 text-left text-[11px] text-muted">
+                Authorized zones here:{' '}
+                <span className="font-semibold text-forest">
+                  {requiredTeamCategories.length > 0
+                    ? requiredTeamCategories.join(', ')
+                    : 'All Active Team Categories'}
+                </span>
+              </p>
+            </div>
+
+          </div>
+        </section>
+
         {/* Live Camera QR Scanner */}
         <section className="rounded-lg border border-line bg-card p-4 sm:p-5">
           <div className="mb-3.5 flex items-center justify-between gap-2">
             <div>
               <span className="eyebrow text-[10px] text-accent">
-                Entry Verification
+                Unified Gate &amp; Zone Verification
               </span>
               <div className="mt-0.5 flex items-center gap-2">
                 <ScanLine className="h-4 w-4 text-forest" aria-hidden="true" />
                 <h2 className="text-sm font-bold text-ink">
-                  Live QR Ticket Scanner
+                  Live QR Scanner (Guest Tickets &amp; Team IDs)
                 </h2>
               </div>
             </div>
@@ -741,9 +923,9 @@ export default function GateScannerPage() {
             </label>
           </div>
           <p className="mb-3 text-left text-xs leading-relaxed text-muted">
-            Paste scanned QR token (
-            <code className="font-mono text-forest">JMM2_...</code>), QR URL, or
-            trigger a USB/Bluetooth barcode scanner.
+            Paste Team QR (<code className="font-mono text-forest">JMMTEAM_...</code>
+            ) or Guest Ticket (<code className="font-mono text-forest">JMM2_...</code>
+            ), or trigger a USB/Bluetooth barcode scanner.
           </p>
           <form onSubmit={handleManualSubmit} className="flex gap-2">
             <input
@@ -752,7 +934,7 @@ export default function GateScannerPage() {
               aria-label="Manual QR token input"
               value={manualToken}
               onChange={(e) => setManualToken(e.target.value)}
-              placeholder="JMM2_..."
+              placeholder="JMMTEAM_... or JMM2_..."
               disabled={verifying}
               className="min-w-0 flex-1 rounded-lg border border-line bg-paper-deep px-3.5 py-2.5 font-mono text-xs text-ink placeholder:text-faint focus:border-forest focus:bg-card focus:outline-none focus:ring-2 focus:ring-forest/15"
             />
@@ -770,7 +952,7 @@ export default function GateScannerPage() {
                   Checking
                 </>
               ) : (
-                'Verify'
+                'Verify Entry'
               )}
             </button>
           </form>
@@ -778,34 +960,110 @@ export default function GateScannerPage() {
 
         {/* Recent Gate Activity Feed */}
         <section className="rounded-lg border border-line bg-card p-4 sm:p-5">
-          <div className="mb-3.5 flex items-center justify-between">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Clock className="h-4 w-4 text-forest" aria-hidden="true" />
               <h2 className="text-sm font-bold text-ink">Recent Gate Scans</h2>
             </div>
-            <button
-              type="button"
-              onClick={() => void fetchScannerProfile()}
-              className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper-deep px-2.5 py-1.5 text-xs font-medium text-ink transition hover:border-line-strong hover:bg-sand"
-            >
-              <RefreshCw
-                className={cn(
-                  'h-3 w-3 text-forest',
-                  profileLoading && 'animate-spin'
-                )}
-                aria-hidden="true"
-              />
-              Sync
-            </button>
+
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex rounded-lg border border-line bg-paper-deep p-0.5 text-[11px] font-semibold">
+                {(['all', 'team', 'guests'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setActivityTab(tab)}
+                    className={cn(
+                      'cursor-pointer rounded-md px-2.5 py-1 capitalize transition',
+                      activityTab === tab
+                        ? 'bg-card text-forest shadow-2xs'
+                        : 'text-muted hover:text-ink'
+                    )}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void fetchScannerProfile()}
+                className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper-deep px-2.5 py-1 text-xs font-medium text-ink transition hover:border-line-strong hover:bg-sand"
+              >
+                <RefreshCw
+                  className={cn(
+                    'h-3 w-3 text-forest',
+                    profileLoading && 'animate-spin'
+                  )}
+                  aria-hidden="true"
+                />
+                Sync
+              </button>
+            </div>
           </div>
 
-          {recentLogs.length === 0 ? (
+          {unifiedFeed.length === 0 ? (
             <p className="rounded-lg border border-dashed border-line bg-paper-deep py-7 text-center text-xs text-muted">
-              No scan attempts recorded yet by this terminal.
+              No scan attempts recorded yet in this view.
             </p>
           ) : (
             <div className="space-y-2">
-              {recentLogs.slice(0, 15).map((log) => {
+              {unifiedFeed.map((item) => {
+                if (item.kind === 'team') {
+                  const log = item.teamLog;
+                  return (
+                    <div
+                      key={log.scanId}
+                      className="flex items-start justify-between gap-3 rounded-lg border border-line bg-paper-deep/60 p-3 transition-colors hover:bg-paper-deep"
+                    >
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        {log.memberPhotoUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={log.memberPhotoUrl}
+                            alt={log.memberName || 'Team Member'}
+                            className="h-9 w-9 shrink-0 rounded-full border border-line object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-forest text-xs font-bold text-white">
+                            {getInitials(log.memberName)}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={cn(
+                                'rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase',
+                                log.statusColor === 'GREEN'
+                                  ? 'border-forest/25 bg-forest-soft text-forest'
+                                  : log.statusColor === 'YELLOW'
+                                  ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                  : 'border-rose-200 bg-rose-50 text-rose-800'
+                              )}
+                            >
+                              {log.scanOutcome.replace('_', ' ')}
+                            </span>
+                            <span className="rounded border border-line bg-card px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
+                              TEAM ID
+                            </span>
+                            <span className="truncate font-mono text-xs font-semibold text-ink">
+                              {log.memberId ?? 'UNKNOWN-ID'}
+                            </span>
+                          </div>
+                          <p className="mt-1 truncate text-left text-xs text-muted">
+                            {log.memberName ? `${log.memberName} • ` : ''}
+                            {log.message}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="mono shrink-0 text-[11px] text-faint">
+                        {formatDateTime(log.timestamp)}
+                      </span>
+                    </div>
+                  );
+                }
+
+                const log = item.guestLog;
                 const isOk = log.scanResult === 'SUCCESS';
                 const isAlreadyScanned = log.scanResult === 'ALREADY_USED';
                 return (
@@ -860,20 +1118,21 @@ export default function GateScannerPage() {
               dismissOverlay();
             }
           }}
-          className={`fixed inset-0 z-50 flex flex-col justify-between p-6 ${
-            isSuccessOverlay
+          className={cn(
+            'fixed inset-0 z-50 flex flex-col justify-between overflow-y-auto p-5 sm:p-6',
+            overlayColorMode === 'GREEN'
               ? 'bg-forest text-cream'
-              : isDuplicateOverlay
-              ? 'bg-amber-800 text-white'
+              : overlayColorMode === 'YELLOW'
+              ? 'bg-amber-600 text-white'
               : 'bg-rose-800 text-white'
-          }`}
+          )}
         >
-          <div className="mx-auto flex w-full max-w-md items-center justify-between font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-white/85">
+          <div className="mx-auto flex w-full max-w-md items-center justify-between font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-white/90">
             <span>{scanner.assignedGateName}</span>
             <span>{scanner.scannerId}</span>
           </div>
 
-          <div className="mx-auto my-auto w-full max-w-md text-center">
+          <div className="mx-auto my-auto w-full max-w-md py-4 text-center">
             {networkError ? (
               <>
                 <WifiOff
@@ -905,7 +1164,169 @@ export default function GateScannerPage() {
                   </button>
                 </div>
               </>
-            ) : isSuccessOverlay ? (
+            ) : teamOverlay ? (
+              /* TEAM MEMBER ID VERIFICATION OVERLAY (GREEN / RED / YELLOW) */
+              <>
+                {teamOverlay.statusColor === 'GREEN' ? (
+                  <CheckCircle2
+                    className="mx-auto mb-2.5 h-14 w-14 text-gold"
+                    aria-hidden="true"
+                  />
+                ) : teamOverlay.statusColor === 'YELLOW' ? (
+                  <ShieldAlert
+                    className="mx-auto mb-2.5 h-14 w-14 text-white"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <XCircle
+                    className="mx-auto mb-2.5 h-14 w-14 text-white"
+                    aria-hidden="true"
+                  />
+                )}
+
+                <p className="font-mono text-xs font-bold uppercase tracking-[0.2em] text-white/90">
+                  Jaymedia Team ID • Entry Scan
+                </p>
+                <h2 className="display-tight mt-1 text-3xl font-bold text-white sm:text-4xl">
+                  {teamOverlay.scanOutcome === 'ACCESS_GRANTED'
+                    ? 'ACCESS GRANTED'
+                    : teamOverlay.scanOutcome === 'ACCESS_DENIED'
+                    ? 'ACCESS DENIED'
+                    : teamOverlay.scanOutcome === 'INACTIVE_QR'
+                    ? 'INACTIVE TEAM QR'
+                    : 'INVALID QR CODE'}
+                </h2>
+
+                {teamOverlay.member ? (
+                  <div className="mt-5 space-y-3.5 rounded-2xl border border-white/15 bg-white p-5 text-left text-ink shadow-xl">
+                    {/* Profile Photo + Name + Member ID */}
+                    <div className="flex items-center gap-3.5">
+                      {teamOverlay.member.photoUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={teamOverlay.member.photoUrl}
+                          alt={teamOverlay.member.fullName}
+                          className="h-16 w-16 shrink-0 rounded-xl border-2 border-gold object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border-2 border-gold bg-forest text-lg font-bold text-white">
+                          {getInitials(teamOverlay.member.fullName)}
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-forest-soft px-2 py-0.5 font-mono text-[11px] font-bold text-forest">
+                            {teamOverlay.member.memberId}
+                          </span>
+                          <span
+                            className={cn(
+                              'rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase',
+                              teamOverlay.member.qrStatus === 'active'
+                                ? 'bg-emerald-50 text-emerald-800'
+                                : 'bg-amber-100 text-amber-900'
+                            )}
+                          >
+                            {teamOverlay.member.qrStatus}
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-lg font-bold text-ink">
+                          {teamOverlay.member.fullName}
+                        </p>
+                        <p className="flex items-center gap-1 font-mono text-xs text-muted">
+                          <Phone className="h-3 w-3 text-forest" />
+                          <span>{teamOverlay.member.phone}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Assigned Access Categories */}
+                    <div className="border-t border-line pt-3">
+                      <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+                        Assigned Access Categories
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {teamOverlay.member.accessCategories.map((cat) => {
+                          const isMatched = teamOverlay.matchedCategories.some(
+                            (m) => m.toLowerCase() === cat.toLowerCase()
+                          );
+                          return (
+                            <span
+                              key={cat}
+                              className={cn(
+                                'rounded-md border px-2 py-0.5 text-xs font-semibold',
+                                isMatched
+                                  ? 'border-forest bg-forest text-white'
+                                  : 'border-line bg-paper-deep text-ink'
+                              )}
+                            >
+                              {cat}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Scanned Location & Entry Counters */}
+                    <div className="grid grid-cols-2 gap-3 border-t border-line pt-3 text-xs">
+                      <div>
+                        <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+                          Scanned Location
+                        </p>
+                        <p className="mt-0.5 font-semibold text-ink">
+                          {teamOverlay.scannedLocation.locationName}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+                          Total Entries
+                        </p>
+                        <p className="mono mt-0.5 font-bold text-forest">
+                          {teamOverlay.member.totalEntries}
+                        </p>
+                      </div>
+                    </div>
+
+                    {teamOverlay.rejectionReason && (
+                      <div
+                        className={cn(
+                          'rounded-lg border p-2.5 text-xs font-medium',
+                          teamOverlay.statusColor === 'YELLOW'
+                            ? 'border-amber-300 bg-amber-50 text-amber-950'
+                            : 'border-rose-200 bg-rose-50 text-rose-900'
+                        )}
+                      >
+                        {teamOverlay.rejectionReason}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="mt-4 rounded-xl border border-white/25 bg-black/20 p-4 text-center text-sm font-medium leading-relaxed text-white">
+                    {teamOverlay.message}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={dismissOverlay}
+                  className={cn(
+                    'mt-6 min-h-[52px] w-full cursor-pointer rounded-xl bg-white px-6 py-4 text-base font-bold shadow-lg transition',
+                    teamOverlay.statusColor === 'GREEN'
+                      ? 'text-forest hover:bg-cream/95'
+                      : teamOverlay.statusColor === 'YELLOW'
+                      ? 'text-amber-900 hover:bg-amber-50'
+                      : 'text-rose-900 hover:bg-rose-50'
+                  )}
+                >
+                  {teamOverlay.statusColor === 'GREEN'
+                    ? `Scan Next${
+                        autoResetSeconds > 0 ? ` • ${autoResetSeconds}s` : ''
+                      }`
+                    : 'Dismiss & Scan Next'}
+                </button>
+              </>
+            ) : ticketOverlay?.scanResult === 'SUCCESS' ? (
+              /* GUEST CONCERT TICKET — ENTRY ALLOWED */
               <>
                 <CheckCircle2
                   className="mx-auto mb-3 h-16 w-16 text-gold"
@@ -924,7 +1345,7 @@ export default function GateScannerPage() {
                       Guest Name
                     </p>
                     <p className="mt-0.5 text-xl font-bold text-ink">
-                      {scanResult?.ticket?.guestName ?? 'Guest'}
+                      {ticketOverlay.ticket?.guestName ?? 'Guest'}
                     </p>
                   </div>
                   <div className="grid grid-cols-2 gap-3 border-t border-line pt-3">
@@ -933,10 +1354,10 @@ export default function GateScannerPage() {
                         Category
                       </p>
                       <p className="mt-0.5 text-sm font-semibold text-forest">
-                        {scanResult?.ticket?.ticketCategory ?? 'General'}
-                        {scanResult?.ticket?.categorySequence
-                          ? ` #${String(scanResult.ticket.categorySequence).padStart(4, '0')}`
-                          : ` (${scanResult?.ticket?.guestNumber ?? 1}/${scanResult?.ticket?.totalGuestsInBooking ?? 1})`}
+                        {ticketOverlay.ticket?.ticketCategory ?? 'General'}
+                        {ticketOverlay.ticket?.categorySequence
+                          ? ` #${String(ticketOverlay.ticket.categorySequence).padStart(4, '0')}`
+                          : ` (${ticketOverlay.ticket?.guestNumber ?? 1}/${ticketOverlay.ticket?.totalGuestsInBooking ?? 1})`}
                       </p>
                     </div>
                     <div>
@@ -944,7 +1365,7 @@ export default function GateScannerPage() {
                         Ticket ID
                       </p>
                       <p className="mono mt-0.5 break-all text-xs font-bold text-ink">
-                        {scanResult?.ticket?.ticketId}
+                        {ticketOverlay.ticket?.ticketId}
                       </p>
                     </div>
                   </div>
@@ -963,8 +1384,8 @@ export default function GateScannerPage() {
                       </p>
                       <p className="mono mt-0.5 text-sm font-semibold text-ink">
                         {formatDateTime(
-                          scanResult?.ticket?.checkedInAt ??
-                            scanResult?.timestamp
+                          ticketOverlay.ticket?.checkedInAt ??
+                            ticketOverlay.timestamp
                         )}
                       </p>
                     </div>
@@ -981,6 +1402,7 @@ export default function GateScannerPage() {
                 </button>
               </>
             ) : (
+              /* GUEST CONCERT TICKET — REJECTED / ALREADY SCANNED */
               <>
                 <AlertTriangle
                   className="mx-auto mb-3 h-16 w-16 text-white"
@@ -988,72 +1410,74 @@ export default function GateScannerPage() {
                 />
                 <p
                   className={`font-mono text-xs font-bold uppercase tracking-[0.2em] ${
-                    isDuplicateOverlay ? 'text-amber-100' : 'text-rose-200'
+                    overlayColorMode === 'YELLOW'
+                      ? 'text-amber-100'
+                      : 'text-rose-200'
                   }`}
                 >
                   Do Not Allow Entry
                 </p>
                 <h2 className="display-tight mt-1 text-3xl font-bold text-white">
-                  {scanResult?.scanResult === 'ALREADY_USED'
+                  {ticketOverlay?.scanResult === 'ALREADY_USED'
                     ? 'ALREADY SCANNED'
-                    : scanResult?.scanResult === 'CANCELLED'
+                    : ticketOverlay?.scanResult === 'CANCELLED'
                     ? 'TICKET CANCELLED'
-                    : scanResult?.scanResult === 'WRONG_EVENT'
+                    : ticketOverlay?.scanResult === 'WRONG_EVENT'
                     ? 'WRONG EVENT'
                     : 'INVALID TICKET'}
                 </h2>
                 <p className="mt-3 rounded-xl border border-white/20 bg-black/20 p-4 text-center text-sm font-medium leading-relaxed text-white">
-                  {scanResult?.rejectionReason ??
-                    scanResult?.message ??
+                  {ticketOverlay?.rejectionReason ??
+                    ticketOverlay?.message ??
                     'Ticket could not be verified.'}
                 </p>
 
-                {(scanResult?.ticket || scanResult?.previousCheckIn) && (
+                {(ticketOverlay?.ticket || ticketOverlay?.previousCheckIn) && (
                   <div className="mt-4 space-y-2 rounded-xl border border-white/15 bg-white p-4 text-left text-xs text-ink shadow-xl">
-                    {scanResult.ticket && (
+                    {ticketOverlay.ticket && (
                       <>
                         <div className="flex justify-between gap-2">
                           <span className="text-muted">Guest</span>
                           <span className="text-right font-semibold text-ink">
-                            {scanResult.ticket.guestName} (
-                            {scanResult.ticket.ticketCategory})
+                            {ticketOverlay.ticket.guestName} (
+                            {ticketOverlay.ticket.ticketCategory})
                           </span>
                         </div>
                         <div className="flex justify-between gap-2 border-t border-line pt-2">
                           <span className="text-muted">Ticket ID</span>
                           <span className="mono text-right font-semibold text-ink">
-                            {scanResult.ticket.ticketId}
+                            {ticketOverlay.ticket.ticketId}
                           </span>
                         </div>
                       </>
                     )}
-                    {scanResult.previousCheckIn?.checkedInAt && (
+                    {ticketOverlay.previousCheckIn?.checkedInAt && (
                       <div className="flex justify-between gap-2 border-t border-line pt-2">
                         <span className="text-muted">First Checked In</span>
                         <span className="mono font-semibold text-ink">
                           {formatDateTime(
-                            scanResult.previousCheckIn.checkedInAt
+                            ticketOverlay.previousCheckIn.checkedInAt
                           )}
                         </span>
                       </div>
                     )}
-                    {(scanResult.previousCheckIn?.gateName ||
-                      scanResult.previousCheckIn?.gateId) && (
+                    {(ticketOverlay.previousCheckIn?.gateName ||
+                      ticketOverlay.previousCheckIn?.gateId) && (
                       <div className="flex justify-between gap-2 border-t border-line pt-2">
                         <span className="text-muted">First Gate</span>
                         <span className="font-semibold text-ink">
-                          {scanResult.previousCheckIn.gateName ??
-                            scanResult.previousCheckIn.gateId}
+                          {ticketOverlay.previousCheckIn.gateName ??
+                            ticketOverlay.previousCheckIn.gateId}
                         </span>
                       </div>
                     )}
-                    {(scanResult.previousCheckIn?.checkedInByName ||
-                      scanResult.previousCheckIn?.checkedInBy) && (
+                    {(ticketOverlay.previousCheckIn?.checkedInByName ||
+                      ticketOverlay.previousCheckIn?.checkedInBy) && (
                       <div className="flex justify-between gap-2 border-t border-line pt-2">
                         <span className="text-muted">Scanned By</span>
                         <span className="font-semibold text-ink">
-                          {scanResult.previousCheckIn.checkedInByName ??
-                            scanResult.previousCheckIn.checkedInBy}
+                          {ticketOverlay.previousCheckIn.checkedInByName ??
+                            ticketOverlay.previousCheckIn.checkedInBy}
                         </span>
                       </div>
                     )}
@@ -1064,7 +1488,7 @@ export default function GateScannerPage() {
                   type="button"
                   onClick={dismissOverlay}
                   className={`mt-6 min-h-[52px] w-full cursor-pointer rounded-xl bg-white px-6 py-4 text-base font-bold shadow-lg transition ${
-                    isDuplicateOverlay
+                    overlayColorMode === 'YELLOW'
                       ? 'text-amber-900 hover:bg-amber-50'
                       : 'text-rose-900 hover:bg-rose-50'
                   }`}
@@ -1075,7 +1499,7 @@ export default function GateScannerPage() {
             )}
           </div>
 
-          <div className="mx-auto w-full max-w-md text-center font-mono text-[11px] uppercase tracking-[0.14em] text-white/80">
+          <div className="mx-auto w-full max-w-md text-center font-mono text-[11px] uppercase tracking-[0.14em] text-white/85">
             JAY MEDIA Gate Control | Tap outside or press Space to continue
           </div>
         </div>

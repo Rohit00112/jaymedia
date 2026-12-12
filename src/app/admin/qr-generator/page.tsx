@@ -691,8 +691,8 @@ export default function AdminQrGeneratorPage() {
           </h1>
           <p className="mt-1 text-sm text-muted">
             Generate cryptographic single-entry passes with crisp vector QR codes,
-            export individual cards or 12-per-page A4 print cutting sheets, and manage
-            pass validity live.
+            export A4 4-per-page concert pass sheets or 12-per-page compact cutting
+            sheets, and manage pass validity live.
           </p>
         </div>
 
@@ -1283,7 +1283,7 @@ export default function AdminQrGeneratorPage() {
                                 format: 'mobile_pass',
                               })
                             }
-                            title="Portrait 360x620pt Mobile / Wallet Pass PDF with Atif Aslam hero"
+                            title="Mobile / Wallet Pass PDF (1 card per page for single ticket, 4 passes per A4 page for 2+ tickets)"
                             className={cn(
                               'inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-50',
                               batchDefaultDesign === 'mobile_pass'
@@ -1304,7 +1304,7 @@ export default function AdminQrGeneratorPage() {
                                 aria-hidden="true"
                               />
                             )}
-                            <span>Mobile Pass PDF</span>
+                            <span>Mobile Pass PDF (4/pg A4)</span>
                           </button>
 
                           <button
@@ -1318,7 +1318,7 @@ export default function AdminQrGeneratorPage() {
                                 format: 'lanyard_badge',
                               })
                             }
-                            title="A6 298x420pt Lanyard Hanging Badge PDF with punch-slot guide"
+                            title="Lanyard Hanging Badge PDF (4 passes per A4 page for 2+ tickets)"
                             className={cn(
                               'inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-50',
                               batchDefaultDesign === 'lanyard_badge'
@@ -1339,7 +1339,7 @@ export default function AdminQrGeneratorPage() {
                                 aria-hidden="true"
                               />
                             )}
-                            <span>A6 Lanyard PDF</span>
+                            <span>Lanyard PDF (4/pg A4)</span>
                           </button>
 
                           <button

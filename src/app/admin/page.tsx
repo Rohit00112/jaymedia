@@ -19,10 +19,15 @@ import {
   Copy,
   Check,
   ScanLine,
+  IdCard,
 } from 'lucide-react';
 import type { EventDetailData } from '@/config/events-data';
 import type { InquiryDocument } from '@/lib/backend/schemas';
-import type { GateMonitoringStats, PublicBookingSummary } from '@/lib/ticketing/types';
+import type {
+  GateMonitoringStats,
+  PublicBookingSummary,
+  TeamAccessDashboardStats,
+} from '@/lib/ticketing/types';
 import { formatNepalMobileDisplay, formatNpr } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/lib/firebase/auth-context';
@@ -65,6 +70,9 @@ export default function AdminDashboardPage() {
     useState<BookingsSummaryResponse | null>(null);
   const [monitoringStats, setMonitoringStats] =
     useState<GateMonitoringStats | null>(null);
+  const [teamStats, setTeamStats] = useState<TeamAccessDashboardStats | null>(
+    null
+  );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -75,11 +83,16 @@ export default function AdminDashboardPage() {
       const headers: HeadersInit = token
         ? { Authorization: `Bearer ${token}` }
         : {};
-      const [overviewRes, bookingsRes, monitoringRes] = await Promise.all([
-        fetch('/api/admin/overview', { headers, cache: 'no-store' }),
-        fetch('/api/admin/ticketing/bookings', { headers, cache: 'no-store' }),
-        fetch('/api/admin/ticketing/monitoring', { headers, cache: 'no-store' }),
-      ]);
+      const [overviewRes, bookingsRes, monitoringRes, teamAccessRes] =
+        await Promise.all([
+          fetch('/api/admin/overview', { headers, cache: 'no-store' }),
+          fetch('/api/admin/ticketing/bookings', { headers, cache: 'no-store' }),
+          fetch('/api/admin/ticketing/monitoring', {
+            headers,
+            cache: 'no-store',
+          }),
+          fetch('/api/admin/team-access', { headers, cache: 'no-store' }),
+        ]);
       if (overviewRes.ok) {
         const json = await overviewRes.json();
         setData(json);
@@ -92,6 +105,12 @@ export default function AdminDashboardPage() {
         const mJson = await monitoringRes.json();
         if (mJson?.stats) {
           setMonitoringStats(mJson.stats as GateMonitoringStats);
+        }
+      }
+      if (teamAccessRes.ok) {
+        const tJson = await teamAccessRes.json();
+        if (tJson?.stats) {
+          setTeamStats(tJson.stats as TeamAccessDashboardStats);
         }
       }
     } finally {
@@ -107,17 +126,19 @@ export default function AdminDashboardPage() {
         const headers: HeadersInit = token
           ? { Authorization: `Bearer ${token}` }
           : {};
-        const [overviewRes, bookingsRes, monitoringRes] = await Promise.all([
-          fetch('/api/admin/overview', { headers, cache: 'no-store' }),
-          fetch('/api/admin/ticketing/bookings', {
-            headers,
-            cache: 'no-store',
-          }),
-          fetch('/api/admin/ticketing/monitoring', {
-            headers,
-            cache: 'no-store',
-          }),
-        ]);
+        const [overviewRes, bookingsRes, monitoringRes, teamAccessRes] =
+          await Promise.all([
+            fetch('/api/admin/overview', { headers, cache: 'no-store' }),
+            fetch('/api/admin/ticketing/bookings', {
+              headers,
+              cache: 'no-store',
+            }),
+            fetch('/api/admin/ticketing/monitoring', {
+              headers,
+              cache: 'no-store',
+            }),
+            fetch('/api/admin/team-access', { headers, cache: 'no-store' }),
+          ]);
         if (overviewRes.ok) {
           const json = await overviewRes.json();
           if (active) setData(json);
@@ -130,6 +151,12 @@ export default function AdminDashboardPage() {
           const mJson = await monitoringRes.json();
           if (active && mJson?.stats) {
             setMonitoringStats(mJson.stats as GateMonitoringStats);
+          }
+        }
+        if (teamAccessRes.ok) {
+          const tJson = await teamAccessRes.json();
+          if (active && tJson?.stats) {
+            setTeamStats(tJson.stats as TeamAccessDashboardStats);
           }
         }
       } finally {
@@ -330,6 +357,75 @@ export default function AdminDashboardPage() {
               : 'Loading media...'}
           </p>
         </Link>
+      </div>
+
+      {/* Team QR Identification & Zone Access Summary */}
+      <div className="rounded-xl border border-line bg-white p-6">
+        <div className="mb-4 flex flex-col justify-between gap-3 border-b border-line pb-3.5 sm:flex-row sm:items-center">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+              <IdCard className="h-4 w-4 text-forest" />
+              <span>Team QR Identification &amp; Zone Access Control</span>
+            </h2>
+            <p className="text-left text-xs text-muted">
+              Company-branded QR ID cards, category-based zone permissions, and
+              multi-entry/exit tracking for working crew
+            </p>
+          </div>
+          <Link
+            href="/admin/team-access"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-forest hover:underline"
+          >
+            <span>Open Team ID &amp; Access Console</span>
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div className="rounded-lg border border-line bg-paper-deep/60 p-3.5">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
+              Team Members
+            </p>
+            <p className="mono mt-1 text-2xl font-bold text-ink">
+              {teamStats ? teamStats.totalMembers : '—'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-line bg-paper-deep/60 p-3.5">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
+              Active QRs
+            </p>
+            <p className="mono mt-1 text-2xl font-bold text-forest">
+              {teamStats ? teamStats.activeQrCodes : '—'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-line bg-paper-deep/60 p-3.5">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
+              Entries (IN)
+            </p>
+            <p className="mono mt-1 text-2xl font-bold text-forest">
+              {teamStats ? teamStats.totalSuccessfulEntries : '—'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-line bg-paper-deep/60 p-3.5">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
+              Total Scans
+            </p>
+            <p className="mono mt-1 text-2xl font-bold text-ink">
+              {teamStats ? teamStats.totalScans : '—'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-line bg-paper-deep/60 p-3.5">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
+              Denied Scans
+            </p>
+            <p className="mono mt-1 text-2xl font-bold text-rose-700">
+              {teamStats
+                ? teamStats.totalDeniedScans +
+                  teamStats.totalInvalidOrInactiveScans
+                : '—'}
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* Recent Event Ticket Bookings (Booking ID & User Details) */}

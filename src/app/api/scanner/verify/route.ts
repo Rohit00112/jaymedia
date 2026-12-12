@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { verifyScannerRequest } from '@/lib/backend/auth';
+import {
+  extractQrTokenFromScanInput,
+  isTeamMemberQrToken,
+} from '@/lib/ticketing/qrToken';
 import { TicketingError, verifyTicketQrScan } from '@/lib/ticketing/repository';
+import { verifyTeamMemberQrScan } from '@/lib/ticketing/teamAccessRepository';
 import { verifyScanRequestSchema } from '@/lib/ticketing/types';
 import {
   buildRateLimitHeaders,
@@ -69,6 +74,25 @@ export async function POST(request: Request) {
           headers: { 'Cache-Control': 'no-store, max-age=0' },
         }
       );
+    }
+
+    const extractedToken = extractQrTokenFromScanInput(parsed.data.token);
+
+    // Unified Scanner Routing:
+    // - `JMMTEAM_...` tokens route to Multi-Entry/Exit Team Member Category Verification
+    // - All other tokens route to Atomic Single-Entry Guest Concert Ticket Verification
+    if (isTeamMemberQrToken(extractedToken)) {
+      const teamRes = await verifyTeamMemberQrScan({
+        rawInput: parsed.data.token,
+        scanner: auth.scanner,
+        // Exit (OUT) scanning is disabled: every Team ID scan is recorded as an entry.
+        direction: 'IN',
+      });
+
+      return NextResponse.json(teamRes, {
+        status: teamRes.statusCode ?? 200,
+        headers: { 'Cache-Control': 'no-store, max-age=0' },
+      });
     }
 
     const res = await verifyTicketQrScan({

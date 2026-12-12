@@ -162,7 +162,7 @@ export function activateQuotaFallback(err?: unknown): void {
   }
 }
 
-function shouldUseFirestorePrimary(): boolean {
+export function shouldUseFirestorePrimary(): boolean {
   return isTicketingAdminConfigured() && !isQuotaFallbackActive();
 }
 
@@ -555,13 +555,13 @@ function normalizeGuestNames(
 export class TicketingError extends Error {
   statusCode: number;
   code: string;
-  field?: 'mobileNumber' | 'email';
+  field?: 'mobileNumber' | 'email' | 'photoUrl' | 'accessCategories' | string;
 
   constructor(
     message: string,
     statusCode = 400,
     code = 'TICKETING_ERROR',
-    field?: 'mobileNumber' | 'email'
+    field?: 'mobileNumber' | 'email' | 'photoUrl' | 'accessCategories' | string
   ) {
     super(message);
     this.name = 'TicketingError';
@@ -2389,12 +2389,28 @@ export async function markTicketEmailSent(ticketId: string): Promise<void> {
 // SCANNER ACCOUNTS & ATOMIC QR VERIFICATION
 // ============================================================================
 
+function normalizeScannerAccessCategories(list?: string[]): string[] | undefined {
+  if (!Array.isArray(list)) return undefined;
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of list) {
+    const val = String(raw || '').trim();
+    if (!val) continue;
+    const key = val.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(val);
+  }
+  return cleaned;
+}
+
 export async function createScannerAccount(params: {
   scannerName: string;
   email: string;
   password?: string;
   assignedGateId: string;
   assignedGateName: string;
+  allowedAccessCategories?: string[];
   eventId?: string;
 }): Promise<ScannerDocument> {
   const nowIso = new Date().toISOString();
@@ -2402,6 +2418,9 @@ export async function createScannerAccount(params: {
   const cleanName = params.scannerName.trim();
   const gateId = params.assignedGateId.trim().toUpperCase();
   const gateName = params.assignedGateName.trim();
+  const allowedCategories = normalizeScannerAccessCategories(
+    params.allowedAccessCategories
+  );
   const eventId = params.eventId?.trim() || DEFAULT_CONCERT_EVENT_ID;
 
   let resolvedAuthUid = '';
@@ -2477,12 +2496,20 @@ export async function createScannerAccount(params: {
           scannerName: cleanName,
           assignedGateId: gateId,
           assignedGateName: gateName,
+          ...(allowedCategories !== undefined
+            ? { allowedAccessCategories: allowedCategories }
+            : existingDoc?.allowedAccessCategories
+            ? { allowedAccessCategories: existingDoc.allowedAccessCategories }
+            : {}),
           eventId,
           active: true,
           totalScans: existingDoc?.totalScans ?? 0,
           successfulEntries: existingDoc?.successfulEntries ?? 0,
           rejectedScans: existingDoc?.rejectedScans ?? 0,
           duplicateScans: existingDoc?.duplicateScans ?? 0,
+          teamEntriesCount: existingDoc?.teamEntriesCount ?? 0,
+          teamExitsCount: existingDoc?.teamExitsCount ?? 0,
+          teamDeniedCount: existingDoc?.teamDeniedCount ?? 0,
           lastScanAt: existingDoc?.lastScanAt ?? null,
           createdAt: existingDoc?.createdAt ?? nowIso,
           updatedAt: nowIso,
@@ -2532,12 +2559,20 @@ export async function createScannerAccount(params: {
       scannerName: cleanName,
       assignedGateId: gateId,
       assignedGateName: gateName,
+      ...(allowedCategories !== undefined
+        ? { allowedAccessCategories: allowedCategories }
+        : existing?.allowedAccessCategories
+        ? { allowedAccessCategories: existing.allowedAccessCategories }
+        : {}),
       eventId,
       active: true,
       totalScans: existing?.totalScans ?? 0,
       successfulEntries: existing?.successfulEntries ?? 0,
       rejectedScans: existing?.rejectedScans ?? 0,
       duplicateScans: existing?.duplicateScans ?? 0,
+      teamEntriesCount: existing?.teamEntriesCount ?? 0,
+      teamExitsCount: existing?.teamExitsCount ?? 0,
+      teamDeniedCount: existing?.teamDeniedCount ?? 0,
       lastScanAt: existing?.lastScanAt ?? null,
       createdAt: existing?.createdAt ?? nowIso,
       updatedAt: nowIso,
@@ -3019,6 +3054,7 @@ export async function updateScannerAccount(params: {
   active?: boolean;
   assignedGateId?: string;
   assignedGateName?: string;
+  allowedAccessCategories?: string[];
   scannerName?: string;
   eventId?: string;
   password?: string;
@@ -3026,6 +3062,10 @@ export async function updateScannerAccount(params: {
   const nowIso = new Date().toISOString();
   const existing = await getScannerById(params.scannerId);
   if (!existing) return null;
+
+  const nextAllowedCategories = normalizeScannerAccessCategories(
+    params.allowedAccessCategories
+  );
 
   const nextGateId =
     params.assignedGateId !== undefined
@@ -3108,6 +3148,9 @@ export async function updateScannerAccount(params: {
           ...current,
           duplicateScans: current.duplicateScans ?? 0,
           ...(params.active !== undefined ? { active: params.active } : {}),
+          ...(nextAllowedCategories !== undefined
+            ? { allowedAccessCategories: nextAllowedCategories }
+            : {}),
           assignedGateId: nextGateId,
           assignedGateName: nextGateName,
           scannerName: nextScannerName,
@@ -3135,6 +3178,9 @@ export async function updateScannerAccount(params: {
       ...current,
       duplicateScans: current.duplicateScans ?? 0,
       ...(params.active !== undefined ? { active: params.active } : {}),
+      ...(nextAllowedCategories !== undefined
+        ? { allowedAccessCategories: nextAllowedCategories }
+        : {}),
       assignedGateId: nextGateId,
       assignedGateName: nextGateName,
       scannerName: nextScannerName,

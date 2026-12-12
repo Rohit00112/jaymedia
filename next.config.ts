@@ -3,6 +3,20 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   /* config options here */
   serverExternalPackages: ['nodemailer'],
+  async rewrites() {
+    return {
+      beforeFiles: [],
+      afterFiles: [],
+      // Images uploaded after `next build` are not served from /public by `next start`.
+      // Fall back to a runtime route that streams them from public/uploads.
+      fallback: [
+        {
+          source: '/uploads/:file',
+          destination: '/api/media/uploads/:file',
+        },
+      ],
+    };
+  },
   async redirects() {
     return [
       {

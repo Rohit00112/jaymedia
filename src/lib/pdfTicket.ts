@@ -599,6 +599,7 @@ function appendMobilePassPage(params: {
   jayLogoImg: PDFImage | null;
   astraLogoImg: PDFImage | null;
   atifPortraitImg: PDFImage | null;
+  whiteBackground?: boolean;
 }): void {
   const {
     pdfDoc,
@@ -610,6 +611,7 @@ function appendMobilePassPage(params: {
     jayLogoImg,
     astraLogoImg,
     atifPortraitImg,
+    whiteBackground,
   } = params;
 
   const width = 360;
@@ -624,7 +626,7 @@ function appendMobilePassPage(params: {
   const stubCode = `${catUpper.slice(0, 18)} #${paddedSeq}`;
   const isAtif = isAtifAslamEvent(ticket);
 
-  const outerBg = rgb(0.935, 0.935, 0.965);
+  const outerBg = whiteBackground ? rgb(1, 1, 1) : rgb(0.935, 0.935, 0.965);
   const heroBg = rgb(0.012, 0.035, 0.09); // #030917 midnight stage
   const gold = rgb(0.95, 0.74, 0.22);
 
@@ -1110,6 +1112,7 @@ function appendLanyardBadgePage(params: {
   jayLogoImg: PDFImage | null;
   astraLogoImg: PDFImage | null;
   atifPortraitImg: PDFImage | null;
+  whiteBackground?: boolean;
 }): void {
   const {
     pdfDoc,
@@ -1121,6 +1124,7 @@ function appendLanyardBadgePage(params: {
     jayLogoImg,
     astraLogoImg,
     atifPortraitImg,
+    whiteBackground,
   } = params;
 
   const width = 298;
@@ -1134,7 +1138,7 @@ function appendLanyardBadgePage(params: {
   const paddedSeq = String(seqNum).padStart(4, '0');
   const isAtif = isAtifAslamEvent(ticket);
 
-  const outerBg = rgb(0.935, 0.935, 0.965);
+  const outerBg = whiteBackground ? rgb(1, 1, 1) : rgb(0.935, 0.935, 0.965);
   const heroBg = rgb(0.012, 0.035, 0.09); // #030917 midnight stage
   const gold = rgb(0.95, 0.74, 0.22);
 
@@ -1468,19 +1472,56 @@ function appendLanyardBadgePage(params: {
   });
 }
 
+export type TicketPdfLayout = 'auto' | 'a4_4up' | 'single';
+
+function drawA4QuarterCutGuides(
+  page: PDFPage,
+  pageWidth: number,
+  pageHeight: number
+): void {
+  const guideColor = rgb(0.84, 0.85, 0.89);
+  const midX = pageWidth / 2;
+  const midY = pageHeight / 2;
+
+  for (let y = 16; y < pageHeight - 16; y += 10) {
+    page.drawLine({
+      start: { x: midX, y },
+      end: { x: midX, y: Math.min(y + 4, pageHeight - 16) },
+      thickness: 0.6,
+      color: guideColor,
+    });
+  }
+
+  for (let x = 16; x < pageWidth - 16; x += 10) {
+    page.drawLine({
+      start: { x, y: midY },
+      end: { x: Math.min(x + 4, pageWidth - 16), y: midY },
+      thickness: 0.6,
+      color: guideColor,
+    });
+  }
+}
+
 /**
- * Generates a multi-page PDF containing one individual vector-QR pass per ticket
- * in either Mobile / Wallet Pass format (`mobile_pass`, 360x620pt) or
- * A6 Lanyard Hanging Badge format (`lanyard_badge`, 298x420pt).
+ * Generates a PDF containing individual vector-QR passes for each ticket.
+ * When more than 1 ticket is generated (`layout = 'auto'`), arranges 4 passes
+ * per A4 portrait page (2x2 grid) for printing; a single ticket keeps its compact card size.
  */
 export async function generateConcertBookingPdf(
   tickets: TicketDocument[],
   issuedWithTokens?: IssuedTicketWithToken[],
-  options?: { assetBaseUrl?: string; design?: TicketPdfDesign }
+  options?: {
+    assetBaseUrl?: string;
+    design?: TicketPdfDesign;
+    layout?: TicketPdfLayout;
+  }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const first = tickets[0];
   const design: TicketPdfDesign = options?.design ?? 'mobile_pass';
+  const layoutMode: TicketPdfLayout = options?.layout ?? 'auto';
+  const useA4FourUp =
+    layoutMode === 'a4_4up' || (layoutMode === 'auto' && tickets.length > 1);
   const designTitle = design === 'lanyard_badge' ? 'Lanyard Passes' : 'E-Tickets';
 
   pdfDoc.setTitle(
@@ -1489,19 +1530,6 @@ export async function generateConcertBookingPdf(
   pdfDoc.setAuthor('JAY MEDIA Management Pvt. Ltd.');
   pdfDoc.setSubject(toPdfSafeText(first?.eventName || 'Event Pass'));
 
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
-
-  const needsAtifPortrait = tickets.some((t) => isAtifAslamEvent(t));
-  const { jayLogoImg, astraLogoImg, atifPortraitImg } = await loadBrandAssets(
-    pdfDoc,
-    {
-      assetBaseUrl: options?.assetBaseUrl,
-      includeAtifPortrait: needsAtifPortrait,
-    }
-  );
-
   const tokenByTicketId = new Map<string, string>();
   if (issuedWithTokens) {
     for (const item of issuedWithTokens) {
@@ -1509,13 +1537,69 @@ export async function generateConcertBookingPdf(
     }
   }
 
+  const needsAtifPortrait = tickets.some((t) => isAtifAslamEvent(t));
+
+  if (!useA4FourUp) {
+    const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+    const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
+
+    const { jayLogoImg, astraLogoImg, atifPortraitImg } = await loadBrandAssets(
+      pdfDoc,
+      {
+        assetBaseUrl: options?.assetBaseUrl,
+        includeAtifPortrait: needsAtifPortrait,
+      }
+    );
+
+    for (const ticket of tickets) {
+      const rawToken = resolveRawTokenForTicket(
+        ticket,
+        tokenByTicketId.get(ticket.ticketId)
+      );
+      const pageArgs = {
+        pdfDoc,
+        ticket,
+        rawToken,
+        fontRegular,
+        fontBold,
+        fontMono,
+        jayLogoImg,
+        astraLogoImg,
+        atifPortraitImg,
+      };
+
+      if (design === 'lanyard_badge') {
+        appendLanyardBadgePage(pageArgs);
+      } else {
+        appendMobilePassPage(pageArgs);
+      }
+    }
+
+    return pdfDoc.save();
+  }
+
+  // Multi-ticket A4 2x2 print sheet (4 passes per A4 portrait page)
+  const srcDoc = await PDFDocument.create();
+  const fontRegular = await srcDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await srcDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontMono = await srcDoc.embedFont(StandardFonts.CourierBold);
+
+  const { jayLogoImg, astraLogoImg, atifPortraitImg } = await loadBrandAssets(
+    srcDoc,
+    {
+      assetBaseUrl: options?.assetBaseUrl,
+      includeAtifPortrait: needsAtifPortrait,
+    }
+  );
+
   for (const ticket of tickets) {
     const rawToken = resolveRawTokenForTicket(
       ticket,
       tokenByTicketId.get(ticket.ticketId)
     );
     const pageArgs = {
-      pdfDoc,
+      pdfDoc: srcDoc,
       ticket,
       rawToken,
       fontRegular,
@@ -1524,12 +1608,71 @@ export async function generateConcertBookingPdf(
       jayLogoImg,
       astraLogoImg,
       atifPortraitImg,
+      whiteBackground: true,
     };
 
     if (design === 'lanyard_badge') {
       appendLanyardBadgePage(pageArgs);
     } else {
       appendMobilePassPage(pageArgs);
+    }
+  }
+
+  const cropBox =
+    design === 'lanyard_badge'
+      ? { left: 9, bottom: 7, right: 291, top: 411 }
+      : { left: 13, bottom: 11, right: 349, top: 607 };
+
+  await srcDoc.flush();
+  const srcPages = srcDoc.getPages();
+  const embeddedCards = await pdfDoc.embedPages(
+    srcPages,
+    srcPages.map(() => cropBox)
+  );
+
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const cols = 2;
+  const rows = 2;
+  const perPage = cols * rows;
+  const marginX = 20;
+  const marginY = 18;
+  const gapX = 14;
+  const gapY = 14;
+  const cellW = (pageWidth - marginX * 2 - gapX) / cols;
+  const cellH = (pageHeight - marginY * 2 - gapY) / rows;
+
+  for (let startIdx = 0; startIdx < embeddedCards.length; startIdx += perPage) {
+    const a4Page = pdfDoc.addPage([pageWidth, pageHeight]);
+    a4Page.drawRectangle({
+      x: 0,
+      y: 0,
+      width: pageWidth,
+      height: pageHeight,
+      color: rgb(1, 1, 1),
+    });
+    drawA4QuarterCutGuides(a4Page, pageWidth, pageHeight);
+
+    const slice = embeddedCards.slice(startIdx, startIdx + perPage);
+    for (let slotIdx = 0; slotIdx < slice.length; slotIdx += 1) {
+      const card = slice[slotIdx];
+      const col = slotIdx % cols;
+      const row = Math.floor(slotIdx / cols);
+      const cellX = marginX + col * (cellW + gapX);
+      const cellBottom = pageHeight - marginY - (row + 1) * cellH - row * gapY;
+
+      const scale = Math.min(cellW / card.width, cellH / card.height);
+      const drawW = card.width * scale;
+      const drawH = card.height * scale;
+      const drawX = cellX + (cellW - drawW) / 2;
+      const drawY = cellBottom + (cellH - drawH) / 2;
+
+      a4Page.drawPage(card, {
+        x: drawX,
+        y: drawY,
+        xScale: scale,
+        yScale: scale,
+      });
     }
   }
 
