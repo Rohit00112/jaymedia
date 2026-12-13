@@ -13,6 +13,8 @@ export const TICKETING_COLLECTIONS = {
   GATEWAY_SETTINGS: 'ticketingGatewaySettings',
   SCANNER_LAUNCH_LINKS: 'scannerLaunchLinks',
   MONITORING_STATS: 'monitoringStats',
+  TEAM_ACCESS_MEMBERS: 'teamAccessMembers',
+  TEAM_ACCESS_SCAN_LOGS: 'teamAccessScanLogs',
 } as const;
 
 export const BOOKING_HOLD_MINUTES = 15;
@@ -201,6 +203,10 @@ export interface TicketDocument {
   totalGuestsInBooking: number;
   guestName: string;
   ticketCategory: string;
+  /** Optional VVIP table assignment (e.g. N-1..N-20, I-1..I-20) */
+  tableNumber?: string;
+  /** Optional real guest name entered by admin (VVIP / Premium Lounge passes) */
+  customGuestName?: string;
   unitPrice: number;
   amountPaid: number;
   currency: 'NPR';
@@ -250,12 +256,17 @@ export interface ScannerDocument {
   scannerName: string;
   assignedGateId: string;
   assignedGateName: string;
+  /** Authorized Team ID access categories accepted at this scanning location */
+  allowedAccessCategories?: string[];
   eventId: string;
   active: boolean;
   totalScans: number;
   successfulEntries: number;
   rejectedScans: number;
   duplicateScans?: number;
+  teamEntriesCount?: number;
+  teamExitsCount?: number;
+  teamDeniedCount?: number;
   lastScanAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -489,6 +500,10 @@ export const createScannerRequestSchema = z.object({
   password: z.string().min(6).max(128).optional(),
   assignedGateId: z.string().trim().min(2).max(40),
   assignedGateName: z.string().trim().min(2).max(100),
+  allowedAccessCategories: z
+    .array(z.string().trim().min(2).max(80))
+    .max(30)
+    .optional(),
   eventId: z.string().trim().min(1).optional(),
 });
 
@@ -496,6 +511,7 @@ export const verifyScanRequestSchema = z.object({
   token: z.string().trim().min(8, {
     message: 'Invalid or empty QR token.',
   }),
+  direction: z.enum(['IN', 'OUT']).optional(),
 });
 
 /**
@@ -507,6 +523,18 @@ export interface QrBatchCategorySummary {
   quantity: number;
   guestPrefix: string;
   codePrefix: string;
+  tableNumber?: string;
+  namedCount?: number;
+}
+
+/** Official VVIP table numbers: N-1..N-20 and I-1..I-20 */
+export const VVIP_TABLE_NUMBERS: readonly string[] = [
+  ...Array.from({ length: 20 }, (_, i) => `N-${i + 1}`),
+  ...Array.from({ length: 20 }, (_, i) => `I-${i + 1}`),
+];
+
+export function isVvipTableNumber(value: string): boolean {
+  return VVIP_TABLE_NUMBERS.includes(value.trim().toUpperCase());
 }
 
 export interface QrBatchScanStats {
@@ -551,7 +579,22 @@ export const qrBatchCategoryInputSchema = z.object({
     .min(1, { message: 'Category quantity must be at least 1.' })
     .max(5000, { message: 'Single category cannot exceed 5,000 passes.' }),
   guestPrefix: z.string().trim().max(60).optional(),
-});
+  tableNumber: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .refine((v) => v === '' || isVvipTableNumber(v), {
+      message: 'Table number must be N-1 to N-20 or I-1 to I-20.',
+    })
+    .optional(),
+  guestNames: z
+    .array(z.string().trim().max(80, { message: 'Guest name is too long (max 80).' }))
+    .max(5000)
+    .optional(),
+}).refine(
+  (row) => (row.guestNames?.filter((n) => n.length > 0).length ?? 0) <= row.quantity,
+  { message: 'More guest names than pass quantity in a category row.' }
+);
 
 export const createQrBatchRequestSchema = z
   .object({
@@ -562,13 +605,13 @@ export const createQrBatchRequestSchema = z
     categories: z
       .array(qrBatchCategoryInputSchema)
       .min(1, { message: 'Add at least one ticket category.' })
-      .max(20),
+      .max(60),
   })
   .refine(
     (data) => {
       const seen = new Set<string>();
       for (const item of data.categories) {
-        const key = item.category.trim().toLowerCase();
+        const key = `${item.category.trim().toLowerCase()}|${(item.tableNumber || '').toUpperCase()}`;
         if (seen.has(key)) return false;
         seen.add(key);
       }
@@ -576,7 +619,7 @@ export const createQrBatchRequestSchema = z
     },
     {
       message:
-        'Duplicate category names in one batch are not allowed. Combine quantities into a single row or use distinct category names.',
+        'Duplicate category (or same VVIP table) in one batch is not allowed. Combine quantities into a single row or use distinct names/tables.',
     }
   )
   .refine(
@@ -588,3 +631,212 @@ export const createQrBatchRequestSchema = z
   );
 
 export type CreateQrBatchRequest = z.infer<typeof createQrBatchRequestSchema>;
+
+// ============================================================================
+// 9. TEAM IDENTIFICATION & CATEGORY-BASED ACCESS MANAGEMENT
+// ============================================================================
+
+export const DEFAULT_TEAM_ACCESS_CATEGORIES = [
+  'VIP Access',
+  'Stage Access',
+  'Backstage Access',
+  'Table Lounge Access',
+  'General Team Access',
+] as const;
+
+export const TEAM_SCANNER_LOCATION_PRESETS: ReadonlyArray<{
+  id: string;
+  name: string;
+  defaultCategories: string[];
+}> = [
+  {
+    id: 'VIP-ENTRANCE',
+    name: 'VIP Entrance',
+    defaultCategories: ['VIP Access'],
+  },
+  {
+    id: 'STAGE-ENTRANCE',
+    name: 'Stage Entrance',
+    defaultCategories: ['Stage Access'],
+  },
+  {
+    id: 'BACKSTAGE-ENTRANCE',
+    name: 'Backstage Entrance',
+    defaultCategories: ['Backstage Access', 'Stage Access'],
+  },
+  {
+    id: 'TABLE-LOUNGE-ENTRANCE',
+    name: 'Table Lounge Entrance',
+    defaultCategories: ['Table Lounge Access'],
+  },
+  {
+    id: 'GENERAL-TEAM-ENTRANCE',
+    name: 'General Team Entrance',
+    defaultCategories: [
+      'General Team Access',
+      'VIP Access',
+      'Stage Access',
+      'Backstage Access',
+      'Table Lounge Access',
+    ],
+  },
+] as const;
+
+export type TeamQrStatus = 'active' | 'inactive';
+export type TeamScanDirection = 'IN' | 'OUT';
+export type TeamPresenceState = 'INSIDE' | 'OUTSIDE';
+export type TeamScanOutcome =
+  | 'ACCESS_GRANTED'
+  | 'ACCESS_DENIED'
+  | 'INACTIVE_QR'
+  | 'INVALID_QR';
+export type TeamScanStatusColor = 'GREEN' | 'RED' | 'YELLOW';
+
+export interface TeamAccessMemberDocument {
+  memberId: string;
+  eventId: string;
+  fullName: string;
+  phone: string;
+  email?: string;
+  roleTitle?: string;
+  photoUrl: string;
+  accessCategories: string[];
+  active: boolean;
+  qrStatus: TeamQrStatus;
+  qrVersion: number;
+  qrTokenHash: string;
+  qrTokenEncrypted: string;
+  totalEntries: number;
+  totalExits: number;
+  totalDeniedScans: number;
+  currentPresence: TeamPresenceState;
+  lastScannedAt: string | null;
+  lastScannedLocation: string | null;
+  lastScanDirection: TeamScanDirection | null;
+  createdByEmail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PublicTeamMemberRecord = Omit<
+  TeamAccessMemberDocument,
+  'qrTokenHash' | 'qrTokenEncrypted'
+>;
+
+export interface TeamAccessScanLogDocument {
+  scanId: string;
+  eventId: string;
+  memberId: string | null;
+  memberName: string | null;
+  memberPhone: string | null;
+  memberPhotoUrl: string | null;
+  memberRole: string | null;
+  memberCategories: string[];
+  direction: TeamScanDirection;
+  scannerId: string;
+  scannerName: string;
+  locationId: string;
+  locationName: string;
+  requiredCategories: string[];
+  matchedCategories: string[];
+  scanOutcome: TeamScanOutcome;
+  statusColor: TeamScanStatusColor;
+  message: string;
+  entryCountAfter: number | null;
+  exitCountAfter: number | null;
+  timestamp: string;
+}
+
+export interface TeamAccessDashboardStats {
+  totalMembers: number;
+  activeQrCodes: number;
+  inactiveQrCodes: number;
+  currentlyInside: number;
+  totalScans: number;
+  totalSuccessfulEntries: number;
+  totalExits: number;
+  totalDeniedScans: number;
+  totalInvalidOrInactiveScans: number;
+  entriesByCategory: Array<{
+    category: string;
+    memberCount: number;
+    entries: number;
+    exits: number;
+    denied: number;
+  }>;
+  entriesByLocation: Array<{
+    locationId: string;
+    locationName: string;
+    entries: number;
+    exits: number;
+    denied: number;
+    invalid: number;
+  }>;
+  availableCategories: string[];
+}
+
+export interface VerifyTeamMemberScanResponse {
+  scanType: 'team_member';
+  valid: boolean;
+  statusCode: number;
+  scanOutcome: TeamScanOutcome;
+  statusColor: TeamScanStatusColor;
+  direction: TeamScanDirection;
+  message: string;
+  rejectionReason: string | null;
+  scanId: string;
+  timestamp: string;
+  scannedLocation: {
+    locationId: string;
+    locationName: string;
+    requiredCategories: string[];
+  };
+  matchedCategories: string[];
+  member?: PublicTeamMemberRecord;
+  logEntry: TeamAccessScanLogDocument;
+}
+
+export const createTeamMemberRequestSchema = z.object({
+  eventId: z.string().trim().min(1).max(120).optional(),
+  fullName: z
+    .string()
+    .trim()
+    .min(2, { message: 'Team member full name is required (min 2 characters).' })
+    .max(100),
+  phone: z
+    .string()
+    .trim()
+    .min(7, { message: 'Contact number must be at least 7 characters.' })
+    .max(24),
+  email: z
+    .string()
+    .trim()
+    .email({ message: 'Please enter a valid email address.' })
+    .max(160)
+    .optional()
+    .or(z.literal('')),
+  roleTitle: z.string().trim().max(100).optional(),
+  photoUrl: z.string().trim().max(500).optional(),
+  accessCategories: z
+    .array(z.string().trim().min(2).max(80))
+    .min(1, { message: 'Assign at least one access category.' })
+    .max(20),
+});
+
+export const updateTeamMemberRequestSchema = z.object({
+  memberId: z.string().trim().min(3).max(64),
+  action: z
+    .enum(['update_profile', 'set_qr_status', 'regenerate_qr'])
+    .default('update_profile'),
+  fullName: z.string().trim().min(2).max(100).optional(),
+  phone: z.string().trim().min(7).max(24).optional(),
+  email: z.string().trim().email().max(160).optional().or(z.literal('')),
+  roleTitle: z.string().trim().max(100).optional(),
+  photoUrl: z.string().trim().max(500).optional(),
+  accessCategories: z
+    .array(z.string().trim().min(2).max(80))
+    .min(1)
+    .max(20)
+    .optional(),
+  qrStatus: z.enum(['active', 'inactive']).optional(),
+});

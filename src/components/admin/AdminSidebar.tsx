@@ -19,6 +19,7 @@ import {
   Activity,
   ShieldCheck,
   QrCode,
+  IdCard,
 } from 'lucide-react';
 import { useAuth } from '@/lib/firebase/auth-context';
 import { siteConfig } from '@/config/site';
@@ -28,6 +29,7 @@ const ADMIN_NAV = [
   { label: 'Overview', href: '/admin', icon: LayoutDashboard },
   { label: 'Booking Details', href: '/admin/bookings', icon: Ticket },
   { label: 'Bulk QR Generator', href: '/admin/qr-generator', icon: QrCode },
+  { label: 'Team ID & Access', href: '/admin/team-access', icon: IdCard },
   { label: 'Gate Monitoring', href: '/admin/monitoring', icon: Activity },
   { label: 'Gate Scanners', href: '/admin/scanners', icon: ShieldCheck },
   { label: 'Events & Pageants', href: '/admin/events', icon: Calendar },

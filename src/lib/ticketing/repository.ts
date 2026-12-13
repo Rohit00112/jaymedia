@@ -162,7 +162,7 @@ export function activateQuotaFallback(err?: unknown): void {
   }
 }
 
-function shouldUseFirestorePrimary(): boolean {
+export function shouldUseFirestorePrimary(): boolean {
   return isTicketingAdminConfigured() && !isQuotaFallbackActive();
 }
 
@@ -555,13 +555,13 @@ function normalizeGuestNames(
 export class TicketingError extends Error {
   statusCode: number;
   code: string;
-  field?: 'mobileNumber' | 'email';
+  field?: 'mobileNumber' | 'email' | 'photoUrl' | 'accessCategories' | string;
 
   constructor(
     message: string,
     statusCode = 400,
     code = 'TICKETING_ERROR',
-    field?: 'mobileNumber' | 'email'
+    field?: 'mobileNumber' | 'email' | 'photoUrl' | 'accessCategories' | string
   ) {
     super(message);
     this.name = 'TicketingError';
@@ -2389,12 +2389,28 @@ export async function markTicketEmailSent(ticketId: string): Promise<void> {
 // SCANNER ACCOUNTS & ATOMIC QR VERIFICATION
 // ============================================================================
 
+function normalizeScannerAccessCategories(list?: string[]): string[] | undefined {
+  if (!Array.isArray(list)) return undefined;
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of list) {
+    const val = String(raw || '').trim();
+    if (!val) continue;
+    const key = val.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(val);
+  }
+  return cleaned;
+}
+
 export async function createScannerAccount(params: {
   scannerName: string;
   email: string;
   password?: string;
   assignedGateId: string;
   assignedGateName: string;
+  allowedAccessCategories?: string[];
   eventId?: string;
 }): Promise<ScannerDocument> {
   const nowIso = new Date().toISOString();
@@ -2402,6 +2418,9 @@ export async function createScannerAccount(params: {
   const cleanName = params.scannerName.trim();
   const gateId = params.assignedGateId.trim().toUpperCase();
   const gateName = params.assignedGateName.trim();
+  const allowedCategories = normalizeScannerAccessCategories(
+    params.allowedAccessCategories
+  );
   const eventId = params.eventId?.trim() || DEFAULT_CONCERT_EVENT_ID;
 
   let resolvedAuthUid = '';
@@ -2477,12 +2496,20 @@ export async function createScannerAccount(params: {
           scannerName: cleanName,
           assignedGateId: gateId,
           assignedGateName: gateName,
+          ...(allowedCategories !== undefined
+            ? { allowedAccessCategories: allowedCategories }
+            : existingDoc?.allowedAccessCategories
+            ? { allowedAccessCategories: existingDoc.allowedAccessCategories }
+            : {}),
           eventId,
           active: true,
           totalScans: existingDoc?.totalScans ?? 0,
           successfulEntries: existingDoc?.successfulEntries ?? 0,
           rejectedScans: existingDoc?.rejectedScans ?? 0,
           duplicateScans: existingDoc?.duplicateScans ?? 0,
+          teamEntriesCount: existingDoc?.teamEntriesCount ?? 0,
+          teamExitsCount: existingDoc?.teamExitsCount ?? 0,
+          teamDeniedCount: existingDoc?.teamDeniedCount ?? 0,
           lastScanAt: existingDoc?.lastScanAt ?? null,
           createdAt: existingDoc?.createdAt ?? nowIso,
           updatedAt: nowIso,
@@ -2532,12 +2559,20 @@ export async function createScannerAccount(params: {
       scannerName: cleanName,
       assignedGateId: gateId,
       assignedGateName: gateName,
+      ...(allowedCategories !== undefined
+        ? { allowedAccessCategories: allowedCategories }
+        : existing?.allowedAccessCategories
+        ? { allowedAccessCategories: existing.allowedAccessCategories }
+        : {}),
       eventId,
       active: true,
       totalScans: existing?.totalScans ?? 0,
       successfulEntries: existing?.successfulEntries ?? 0,
       rejectedScans: existing?.rejectedScans ?? 0,
       duplicateScans: existing?.duplicateScans ?? 0,
+      teamEntriesCount: existing?.teamEntriesCount ?? 0,
+      teamExitsCount: existing?.teamExitsCount ?? 0,
+      teamDeniedCount: existing?.teamDeniedCount ?? 0,
       lastScanAt: existing?.lastScanAt ?? null,
       createdAt: existing?.createdAt ?? nowIso,
       updatedAt: nowIso,
@@ -3019,6 +3054,7 @@ export async function updateScannerAccount(params: {
   active?: boolean;
   assignedGateId?: string;
   assignedGateName?: string;
+  allowedAccessCategories?: string[];
   scannerName?: string;
   eventId?: string;
   password?: string;
@@ -3026,6 +3062,10 @@ export async function updateScannerAccount(params: {
   const nowIso = new Date().toISOString();
   const existing = await getScannerById(params.scannerId);
   if (!existing) return null;
+
+  const nextAllowedCategories = normalizeScannerAccessCategories(
+    params.allowedAccessCategories
+  );
 
   const nextGateId =
     params.assignedGateId !== undefined
@@ -3108,6 +3148,9 @@ export async function updateScannerAccount(params: {
           ...current,
           duplicateScans: current.duplicateScans ?? 0,
           ...(params.active !== undefined ? { active: params.active } : {}),
+          ...(nextAllowedCategories !== undefined
+            ? { allowedAccessCategories: nextAllowedCategories }
+            : {}),
           assignedGateId: nextGateId,
           assignedGateName: nextGateName,
           scannerName: nextScannerName,
@@ -3135,6 +3178,9 @@ export async function updateScannerAccount(params: {
       ...current,
       duplicateScans: current.duplicateScans ?? 0,
       ...(params.active !== undefined ? { active: params.active } : {}),
+      ...(nextAllowedCategories !== undefined
+        ? { allowedAccessCategories: nextAllowedCategories }
+        : {}),
       assignedGateId: nextGateId,
       assignedGateName: nextGateName,
       scannerName: nextScannerName,
@@ -3223,6 +3269,8 @@ export interface VerifyTicketScanResponse {
     totalGuestsInBooking: number;
     guestName: string;
     ticketCategory: string;
+    tableNumber?: string;
+    customGuestName?: string;
     checkedInAt: string | null;
     gateId: string | null;
     gateName: string | null;
@@ -3255,6 +3303,8 @@ function buildTicketSummaryForScan(
     totalGuestsInBooking: ticket.totalGuestsInBooking || 1,
     guestName: ticket.guestName || ticket.customerName,
     ticketCategory: ticket.ticketCategory,
+    ...(ticket.tableNumber ? { tableNumber: ticket.tableNumber } : {}),
+    ...(ticket.customGuestName ? { customGuestName: ticket.customGuestName } : {}),
     checkedInAt:
       checkedInAtOverride !== undefined
         ? checkedInAtOverride
@@ -5607,6 +5657,7 @@ export async function updateAdminTicketingConfig(params: {
 
 function buildCategoryCodePrefix(category: string): string {
   const upper = category.trim().toUpperCase();
+  if (upper.includes('VVIP')) return 'VVIP';
   if (upper.includes('VIP')) return 'VIP';
   if (upper.includes('PREMIUM')) return 'PRM';
   if (upper.includes('TABLE')) return 'TBL';
@@ -5646,15 +5697,29 @@ export async function generateBulkGuestQrBatch(
   let globalGuestSeq = 0;
 
   for (const catInput of params.categories) {
-    const cleanCategory = catInput.category.trim();
-    const codePrefix = buildCategoryCodePrefix(cleanCategory);
+    const baseCategory = catInput.category.trim();
+    const tableNumber = (catInput.tableNumber || '').trim().toUpperCase();
+    // Each VVIP table is its own category key (e.g. "VVIP TABLE N-1") so stats,
+    // exports and duplicate checks stay per-table without schema changes elsewhere.
+    const cleanCategory =
+      tableNumber && !baseCategory.toUpperCase().endsWith(tableNumber)
+        ? `${baseCategory} ${tableNumber}`
+        : baseCategory;
+    const codePrefix = tableNumber
+      ? `${buildCategoryCodePrefix(baseCategory)}-${tableNumber.replace('-', '')}`
+      : buildCategoryCodePrefix(cleanCategory);
     const guestPrefix = catInput.guestPrefix?.trim() || cleanCategory;
+    const namedList = (catInput.guestNames ?? []).map((n) =>
+      n.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 80)
+    );
 
     categorySummaries.push({
       category: cleanCategory,
       quantity: catInput.quantity,
       guestPrefix,
       codePrefix,
+      ...(tableNumber ? { tableNumber } : {}),
+      namedCount: namedList.filter(Boolean).length,
     });
 
     for (let idx = 1; idx <= catInput.quantity; idx += 1) {
@@ -5664,7 +5729,9 @@ export async function generateBulkGuestQrBatch(
       const rawToken = generateCryptographicQrToken();
       const qrTokenHash = hashQrToken(rawToken);
       const qrTokenEncrypted = encryptQrTokenForStorage(rawToken);
-      const guestName = `${guestPrefix} #${String(idx).padStart(4, '0')}`;
+      const customGuestName = namedList[idx - 1] || '';
+      const guestName =
+        customGuestName || `${guestPrefix} #${String(idx).padStart(4, '0')}`;
 
       const ticketDoc: TicketDocument = {
         ticketId,
@@ -5684,6 +5751,8 @@ export async function generateBulkGuestQrBatch(
         totalGuestsInBooking: totalQuantity,
         guestName,
         ticketCategory: cleanCategory,
+        ...(tableNumber ? { tableNumber } : {}),
+        ...(customGuestName ? { customGuestName } : {}),
         unitPrice: 0,
         amountPaid: 0,
         currency: 'NPR',

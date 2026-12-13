@@ -37,6 +37,49 @@ interface CategoryRowDraft {
   category: string;
   categoryCustom: boolean;
   quantity: number;
+  /** VVIP table number (N-1..N-20, I-1..I-20) for VVIP TABLE rows */
+  tableNumber: string;
+  /** Optional numbered guest names ("1. Name") for VVIP / Premium Lounge rows */
+  guestNamesText: string;
+}
+
+const VVIP_TABLE_OPTIONS: string[] = [
+  ...Array.from({ length: 20 }, (_, i) => `N-${i + 1}`),
+  ...Array.from({ length: 20 }, (_, i) => `I-${i + 1}`),
+];
+
+function isVvipTableCategory(category: string): boolean {
+  const upper = category.trim().toUpperCase();
+  return upper.includes('VVIP') && upper.includes('TABLE');
+}
+
+function supportsGuestNames(category: string): boolean {
+  const upper = category.trim().toUpperCase();
+  return upper.includes('VVIP') || upper.includes('PREMIUM');
+}
+
+/**
+ * Parses an optional numbered guest list ("1. Name", "2) Name", "3 - Name" or plain lines)
+ * into positional names: line 1 -> pass #0001, line 2 -> pass #0002, ...
+ */
+function parseGuestNames(text: string): string[] {
+  const names = text
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .map((line) =>
+      line
+        .replace(/^\s*\d+\s*[.):,\-]\s*/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80)
+    );
+  while (names.length > 0 && !names[names.length - 1]) names.pop();
+  return names;
+}
+
+function rowKey(row: Pick<CategoryRowDraft, 'category' | 'tableNumber'>): string {
+  const table = isVvipTableCategory(row.category) ? row.tableNumber.trim().toUpperCase() : '';
+  return `${row.category.trim().toLowerCase()}|${table}`;
 }
 
 interface EventOption {
@@ -64,6 +107,8 @@ const PDF_CHUNK_SIZE = 400;
 const ZIP_CHUNK_SIZE = 300;
 
 const CATEGORY_PRESETS = [
+  'VVIP TABLE',
+  'VVIP LOUNGE',
   'VIP LOUNGE',
   'TABLE ACCESS',
   'PREMIUM LOUNGE',
@@ -169,6 +214,7 @@ export default function AdminQrGeneratorPage() {
     'Atif Aslam Live - Guest & Lounge Passes'
   );
   const [batchNotes, setBatchNotes] = useState('');
+  const [bulkTableSeats, setBulkTableSeats] = useState(1);
   const [ticketDesign, setTicketDesign] =
     useState<TicketDesignType>('mobile_pass');
   const [rows, setRows] = useState<CategoryRowDraft[]>(() => [
@@ -177,6 +223,8 @@ export default function AdminQrGeneratorPage() {
       category: 'VIP LOUNGE',
       categoryCustom: false,
       quantity: 10,
+      tableNumber: '',
+      guestNamesText: '',
     },
   ]);
 
@@ -193,8 +241,8 @@ export default function AdminQrGeneratorPage() {
   const duplicateCategories = useMemo(() => {
     const counts = new Map<string, number>();
     for (const r of rows) {
-      const key = r.category.trim().toLowerCase();
-      if (!key) continue;
+      if (!r.category.trim()) continue;
+      const key = rowKey(r);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     const dups = new Set<string>();
@@ -315,8 +363,58 @@ export default function AdminQrGeneratorPage() {
         category: nextPreset,
         categoryCustom: false,
         quantity: 10,
+        tableNumber: '',
+        guestNamesText: '',
       },
     ]);
+  };
+
+  /** Adds one VVIP TABLE row per missing table in a series (N-1..N-20 or I-1..I-20). */
+  const handleAddTableSeries = (series: 'N' | 'I', seatsPerTable: number) => {
+    const seats = Math.max(1, Math.floor(seatsPerTable) || 1);
+    setRows((prev) => {
+      const usedTables = new Set(
+        prev
+          .filter((r) => isVvipTableCategory(r.category))
+          .map((r) => r.tableNumber.trim().toUpperCase())
+      );
+      const additions: CategoryRowDraft[] = VVIP_TABLE_OPTIONS.filter(
+        (t) => t.startsWith(`${series}-`) && !usedTables.has(t)
+      ).map((t) => ({
+        id: createRowId(),
+        category: 'VVIP TABLE',
+        categoryCustom: false,
+        quantity: seats,
+        tableNumber: t,
+        guestNamesText: '',
+      }));
+      // Replace an untouched VVIP TABLE row with no table selected
+      const base = prev.filter(
+        (r) => !(isVvipTableCategory(r.category) && !r.tableNumber && !r.guestNamesText)
+      );
+      return [...(base.length > 0 ? base : []), ...additions];
+    });
+  };
+
+  const handleGuestNamesKeyDown = (
+    rowId: string,
+    e: React.KeyboardEvent<HTMLTextAreaElement>
+  ) => {
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const { selectionStart, selectionEnd, value } = el;
+    const before = value.slice(0, selectionStart);
+    const after = value.slice(selectionEnd);
+    const nextNum = before.split(/\r?\n/).length + 1;
+    const insert = `\n${nextNum}. `;
+    const nextValue = before + insert + after;
+    handleUpdateRow(rowId, { guestNamesText: nextValue });
+    window.requestAnimationFrame(() => {
+      const pos = before.length + insert.length;
+      el.selectionStart = pos;
+      el.selectionEnd = pos;
+    });
   };
 
   const handleRemoveRow = (id: string) => {
@@ -340,15 +438,47 @@ export default function AdminQrGeneratorPage() {
       setFeedback({
         ok: false,
         message:
-          'Duplicate category names found. Combine quantities into one row or use unique category names.',
+        'Duplicate category rows found (or the same VVIP table twice). Combine quantities into one row or use unique categories/tables.',
       });
       return;
     }
 
-    const cleaned = rows.map((r) => ({
-      category: r.category.trim(),
-      quantity: Math.floor(Number(r.quantity) || 0),
-    }));
+    const missingTable = rows.find(
+      (r) => isVvipTableCategory(r.category) && !r.tableNumber.trim()
+    );
+    if (missingTable) {
+      setFeedback({
+        ok: false,
+        message: 'Select a table number (N-1 to N-20 or I-1 to I-20) for every VVIP TABLE row.',
+      });
+      return;
+    }
+
+    const tooManyNames = rows.find(
+      (r) =>
+        supportsGuestNames(r.category) &&
+        parseGuestNames(r.guestNamesText).filter(Boolean).length > r.quantity
+    );
+    if (tooManyNames) {
+      setFeedback({
+        ok: false,
+        message: `${tooManyNames.category}${tooManyNames.tableNumber ? ` ${tooManyNames.tableNumber}` : ''} has more guest names than passes. Increase the quantity or remove names.`,
+      });
+      return;
+    }
+
+    const cleaned = rows.map((r) => {
+      const isTable = isVvipTableCategory(r.category);
+      const names = supportsGuestNames(r.category)
+        ? parseGuestNames(r.guestNamesText)
+        : [];
+      return {
+        category: r.category.trim(),
+        quantity: Math.floor(Number(r.quantity) || 0),
+        ...(isTable ? { tableNumber: r.tableNumber.trim().toUpperCase() } : {}),
+        ...(names.some(Boolean) ? { guestNames: names } : {}),
+      };
+    });
 
     if (cleaned.some((c) => c.category.length < 2 || c.quantity < 1)) {
       setFeedback({
@@ -691,8 +821,8 @@ export default function AdminQrGeneratorPage() {
           </h1>
           <p className="mt-1 text-sm text-muted">
             Generate cryptographic single-entry passes with crisp vector QR codes,
-            export individual cards or 12-per-page A4 print cutting sheets, and manage
-            pass validity live.
+            export A4 4-per-page concert pass sheets or 12-per-page compact cutting
+            sheets, and manage pass validity live.
           </p>
         </div>
 
@@ -906,120 +1036,274 @@ export default function AdminQrGeneratorPage() {
         {/* Dynamic Category Rows */}
         <div className="space-y-3">
           {rows.map((row, idx) => {
-            const isDup = duplicateCategories.has(
-              row.category.trim().toLowerCase()
-            );
+            const isDup = duplicateCategories.has(rowKey(row));
+            const isTableRow = isVvipTableCategory(row.category);
+            const showNamesBox = supportsGuestNames(row.category);
+            const parsedNames = showNamesBox
+              ? parseGuestNames(row.guestNamesText)
+              : [];
+            const namedCount = parsedNames.filter(Boolean).length;
+            const exceedsQty = namedCount > row.quantity;
             return (
               <div
                 key={row.id}
                 className={cn(
-                  'grid items-start gap-3 rounded-lg border p-3.5 sm:grid-cols-12',
-                  isDup
+                  'rounded-lg border p-3.5',
+                  isDup || exceedsQty
                     ? 'border-rose-300 bg-rose-50/40'
                     : 'border-line bg-paper-deep/35'
                 )}
               >
-                <div className="space-y-2 sm:col-span-7">
-                  <label
-                    htmlFor={`cat-select-${row.id}`}
-                    className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+                <div className="grid items-start gap-3 sm:grid-cols-12">
+                  <div
+                    className={cn(
+                      'space-y-2',
+                      isTableRow ? 'sm:col-span-5' : 'sm:col-span-7'
+                    )}
                   >
-                    Category #{idx + 1}
-                  </label>
-                  <select
-                    id={`cat-select-${row.id}`}
-                    value={row.categoryCustom ? '__CUSTOM__' : row.category}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === '__CUSTOM__') {
-                        handleUpdateRow(row.id, {
-                          categoryCustom: true,
-                          category: CATEGORY_PRESETS.includes(
-                            row.category as (typeof CATEGORY_PRESETS)[number]
-                          )
-                            ? ''
-                            : row.category,
-                        });
-                      } else {
-                        handleUpdateRow(row.id, {
-                          categoryCustom: false,
-                          category: val,
-                        });
-                      }
-                    }}
-                    className="w-full cursor-pointer rounded-lg border border-line bg-card px-3 py-2 text-sm font-semibold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
-                  >
-                    {CATEGORY_PRESETS.map((preset) => (
-                      <option key={preset} value={preset}>
-                        {preset}
-                      </option>
-                    ))}
-                    <option value="__CUSTOM__">Custom Category...</option>
-                  </select>
-                  {row.categoryCustom && (
+                    <label
+                      htmlFor={`cat-select-${row.id}`}
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+                    >
+                      Category #{idx + 1}
+                    </label>
+                    <select
+                      id={`cat-select-${row.id}`}
+                      value={row.categoryCustom ? '__CUSTOM__' : row.category}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '__CUSTOM__') {
+                          handleUpdateRow(row.id, {
+                            categoryCustom: true,
+                            category: CATEGORY_PRESETS.includes(
+                              row.category as (typeof CATEGORY_PRESETS)[number]
+                            )
+                              ? ''
+                              : row.category,
+                          });
+                        } else {
+                          handleUpdateRow(row.id, {
+                            categoryCustom: false,
+                            category: val,
+                            tableNumber: isVvipTableCategory(val)
+                              ? row.tableNumber || 'N-1'
+                              : '',
+                          });
+                        }
+                      }}
+                      className="w-full cursor-pointer rounded-lg border border-line bg-card px-3 py-2 text-sm font-semibold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                    >
+                      {CATEGORY_PRESETS.map((preset) => (
+                        <option key={preset} value={preset}>
+                          {preset}
+                        </option>
+                      ))}
+                      <option value="__CUSTOM__">Custom Category...</option>
+                    </select>
+                    {row.categoryCustom && (
+                      <input
+                        type="text"
+                        required
+                        aria-label={`Custom category name for row ${idx + 1}`}
+                        value={row.category}
+                        onChange={(e) =>
+                          handleUpdateRow(row.id, { category: e.target.value })
+                        }
+                        placeholder="Enter custom category name"
+                        className="w-full rounded-lg border border-forest/50 bg-card px-3 py-2 text-sm font-semibold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                      />
+                    )}
+                    {isDup && (
+                      <p className="text-xs font-medium text-rose-700">
+                        Duplicate category/table row. Pick a different table or merge quantities.
+                      </p>
+                    )}
+                  </div>
+
+                  {isTableRow && (
+                    <div className="sm:col-span-3">
+                      <label
+                        htmlFor={`table-select-${row.id}`}
+                        className="mb-2 block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+                      >
+                        VVIP Table No.
+                      </label>
+                      <select
+                        id={`table-select-${row.id}`}
+                        value={row.tableNumber}
+                        onChange={(e) =>
+                          handleUpdateRow(row.id, { tableNumber: e.target.value })
+                        }
+                        className="w-full cursor-pointer rounded-lg border border-amber-400/70 bg-amber-50/60 px-3 py-2 font-mono text-sm font-bold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                      >
+                        <option value="">Select Table...</option>
+                        <optgroup label="N-Series (N-1 to N-20)">
+                          {VVIP_TABLE_OPTIONS.filter((t) => t.startsWith('N-')).map(
+                            (t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            )
+                          )}
+                        </optgroup>
+                        <optgroup label="I-Series (I-1 to I-20)">
+                          {VVIP_TABLE_OPTIONS.filter((t) => t.startsWith('I-')).map(
+                            (t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            )
+                          )}
+                        </optgroup>
+                      </select>
+                    </div>
+                  )}
+
+                  <div className={isTableRow ? 'sm:col-span-3' : 'sm:col-span-4'}>
+                    <label
+                      htmlFor={`qty-input-${row.id}`}
+                      className="mb-2 block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+                    >
+                      Pass Quantity
+                    </label>
                     <input
-                      type="text"
+                      id={`qty-input-${row.id}`}
+                      type="number"
                       required
-                      aria-label={`Custom category name for row ${idx + 1}`}
-                      value={row.category}
+                      min={1}
+                      max={5000}
+                      value={row.quantity}
                       onChange={(e) =>
-                        handleUpdateRow(row.id, { category: e.target.value })
+                        handleUpdateRow(row.id, {
+                          quantity: Math.max(
+                            0,
+                            Number.parseInt(e.target.value || '0', 10)
+                          ),
+                        })
                       }
-                      placeholder="Enter custom category name"
-                      className="w-full rounded-lg border border-forest/50 bg-card px-3 py-2 text-sm font-semibold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                      className="w-full rounded-lg border border-line bg-card px-3 py-2 font-mono text-sm font-bold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
                     />
-                  )}
-                  {isDup && (
-                    <p className="text-xs font-medium text-rose-700">
-                      Duplicate category name. Merge quantities or rename.
-                    </p>
-                  )}
+                  </div>
+
+                  <div className="flex justify-end pt-6 sm:col-span-1">
+                    <button
+                      type="button"
+                      disabled={rows.length === 1}
+                      onClick={() => handleRemoveRow(row.id)}
+                      aria-label={`Remove category row ${idx + 1}`}
+                      title="Remove Category Row"
+                      className="min-h-[38px] min-w-[38px] cursor-pointer rounded-lg border border-line bg-card p-2 text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
 
-                <div className="sm:col-span-4">
-                  <label
-                    htmlFor={`qty-input-${row.id}`}
-                    className="mb-2 block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
-                  >
-                    Pass Quantity
-                  </label>
-                  <input
-                    id={`qty-input-${row.id}`}
-                    type="number"
-                    required
-                    min={1}
-                    max={5000}
-                    value={row.quantity}
-                    onChange={(e) =>
-                      handleUpdateRow(row.id, {
-                        quantity: Math.max(
-                          0,
-                          Number.parseInt(e.target.value || '0', 10)
-                        ),
-                      })
-                    }
-                    className="w-full rounded-lg border border-line bg-card px-3 py-2 font-mono text-sm font-bold text-ink focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
-                  />
-                </div>
-
-                <div className="flex justify-end pt-6 sm:col-span-1">
-                  <button
-                    type="button"
-                    disabled={rows.length === 1}
-                    onClick={() => handleRemoveRow(row.id)}
-                    aria-label={`Remove category row ${idx + 1}`}
-                    title="Remove Category Row"
-                    className="min-h-[38px] min-w-[38px] cursor-pointer rounded-lg border border-line bg-card p-2 text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
+                {showNamesBox && (
+                  <div className="mt-3 border-t border-line/80 pt-3">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor={`names-input-${row.id}`}
+                        className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
+                      >
+                        Optional Guest Names (Bulk: 1. Name, 2. Name, 3. Name)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'rounded px-2 py-0.5 font-mono text-[10px] font-bold',
+                            exceedsQty
+                              ? 'bg-rose-100 text-rose-800'
+                              : namedCount > 0
+                              ? 'bg-forest-soft text-forest'
+                              : 'bg-card text-muted ring-1 ring-line'
+                          )}
+                        >
+                          {namedCount} / {row.quantity} named (optional)
+                        </span>
+                        {exceedsQty && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateRow(row.id, { quantity: namedCount })
+                            }
+                            className="cursor-pointer rounded bg-forest px-2 py-0.5 text-[10px] font-bold text-white hover:bg-accent-hover"
+                          >
+                            Sync Qty to {namedCount}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <textarea
+                      id={`names-input-${row.id}`}
+                      rows={Math.min(6, Math.max(2, row.guestNamesText.split('\n').length))}
+                      value={row.guestNamesText}
+                      onChange={(e) =>
+                        handleUpdateRow(row.id, { guestNamesText: e.target.value })
+                      }
+                      onKeyDown={(e) => handleGuestNamesKeyDown(row.id, e)}
+                      onFocus={() => {
+                        if (!row.guestNamesText) {
+                          handleUpdateRow(row.id, { guestNamesText: '1. ' });
+                        }
+                      }}
+                      onBlur={() => {
+                        if (/^\s*1\.\s*$/.test(row.guestNamesText)) {
+                          handleUpdateRow(row.id, { guestNamesText: '' });
+                        }
+                      }}
+                      placeholder={'Leave blank if unnamed, or enter:\n1. Mr. Rajesh Sharma\n2. Ms. Sita Gurung\n3. Mr. Anil Thapa'}
+                      className="w-full rounded-lg border border-line bg-card px-3 py-2 font-mono text-xs text-ink placeholder:text-faint focus:border-forest focus:outline-none focus:ring-2 focus:ring-forest/15"
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
 
-        <div className="mt-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        {/* Quick VVIP Table Series Helpers + Add Row / Generate Submit */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-paper-deep/30 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+              Bulk VVIP Tables:
+            </span>
+            <label className="inline-flex items-center gap-1.5 text-xs text-ink">
+              <span>Seats/Table</span>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={bulkTableSeats}
+                onChange={(e) =>
+                  setBulkTableSeats(
+                    Math.max(1, Math.min(20, Number.parseInt(e.target.value || '1', 10)))
+                  )
+                }
+                className="w-14 rounded border border-line bg-card px-2 py-1 font-mono text-xs font-bold text-ink"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => handleAddTableSeries('N', bulkTableSeats)}
+              className="cursor-pointer rounded border border-amber-400/70 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-950 transition hover:bg-amber-100"
+            >
+              + Add N-1 to N-20
+            </button>
+            <button
+              type="button"
+              onClick={() => handleAddTableSeries('I', bulkTableSeats)}
+              className="cursor-pointer rounded border border-amber-400/70 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-950 transition hover:bg-amber-100"
+            >
+              + Add I-1 to I-20
+            </button>
+          </div>
+          <span className="text-[11px] text-muted">
+            VVIP Table, VVIP Lounge &amp; Premium Lounge print &ldquo;Thank You for Purchasing&rdquo;.
+          </span>
+        </div>
+
+        <div className="mt-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <button
             type="button"
             onClick={handleAddRow}
@@ -1283,7 +1567,7 @@ export default function AdminQrGeneratorPage() {
                                 format: 'mobile_pass',
                               })
                             }
-                            title="Portrait 360x620pt Mobile / Wallet Pass PDF with Atif Aslam hero"
+                            title="Mobile / Wallet Pass PDF (1 card per page for single ticket, 4 passes per A4 page for 2+ tickets)"
                             className={cn(
                               'inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-50',
                               batchDefaultDesign === 'mobile_pass'
@@ -1304,7 +1588,7 @@ export default function AdminQrGeneratorPage() {
                                 aria-hidden="true"
                               />
                             )}
-                            <span>Mobile Pass PDF</span>
+                            <span>Mobile Pass PDF (4/pg A4)</span>
                           </button>
 
                           <button
@@ -1318,7 +1602,7 @@ export default function AdminQrGeneratorPage() {
                                 format: 'lanyard_badge',
                               })
                             }
-                            title="A6 298x420pt Lanyard Hanging Badge PDF with punch-slot guide"
+                            title="Lanyard Hanging Badge PDF (4 passes per A4 page for 2+ tickets)"
                             className={cn(
                               'inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-50',
                               batchDefaultDesign === 'lanyard_badge'
@@ -1339,7 +1623,7 @@ export default function AdminQrGeneratorPage() {
                                 aria-hidden="true"
                               />
                             )}
-                            <span>A6 Lanyard PDF</span>
+                            <span>Lanyard PDF (4/pg A4)</span>
                           </button>
 
                           <button

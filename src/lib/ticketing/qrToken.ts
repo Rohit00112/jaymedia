@@ -68,6 +68,19 @@ export function generateCryptographicQrToken(): string {
 }
 
 /**
+ * Generates a high-entropy, URL-safe cryptographic QR token unique to a working team member ID card.
+ * Prefix `JMMTEAM_` lets unified gate scanners route multi-entry/exit team verification cleanly
+ * without storing any personal information inside the QR payload.
+ */
+export function generateTeamMemberQrToken(): string {
+  return `JMMTEAM_${crypto.randomBytes(24).toString('base64url')}`;
+}
+
+export function isTeamMemberQrToken(rawToken: string): boolean {
+  return rawToken.trim().startsWith('JMMTEAM_');
+}
+
+/**
  * Computes a deterministic SHA-256 hex digest of a submitted QR token for Firestore lookup.
  */
 export function hashQrToken(rawToken: string): string {

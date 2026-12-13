@@ -19,6 +19,10 @@ const patchScannerSchema = z.object({
   active: z.boolean().optional(),
   assignedGateId: z.string().trim().min(2).max(40).optional(),
   assignedGateName: z.string().trim().min(2).max(100).optional(),
+  allowedAccessCategories: z
+    .array(z.string().trim().min(2).max(80))
+    .max(30)
+    .optional(),
   scannerName: z.string().trim().min(2).max(100).optional(),
   eventId: z.string().trim().min(1).max(120).optional(),
   password: z.string().min(6).max(128).optional(),

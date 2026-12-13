@@ -343,6 +343,14 @@ function getCategoryAccentRgb(category: string) {
 
 function getCategoryTheme(category: string): CategoryTheme {
   const upper = category.toUpperCase();
+  if (upper.includes('VVIP')) {
+    return {
+      pillBg: rgb(0.42, 0.07, 0.18),
+      stripe: rgb(0.95, 0.74, 0.22),
+      bracket: rgb(0.52, 0.1, 0.22),
+      softTint: rgb(0.995, 0.968, 0.974),
+    };
+  }
   if (upper.includes('PREMIUM')) {
     return {
       pillBg: rgb(0.24, 0.2, 0.72),
@@ -405,6 +413,160 @@ function getCategoryTheme(category: string): CategoryTheme {
     bracket: rgb(0.12, 0.3, 0.24),
     softTint: rgb(0.955, 0.976, 0.965),
   };
+}
+
+interface HospitalityCopy {
+  headline: string;
+  sub: string;
+  titleColor: RGB;
+  plaqueBg: RGB;
+  plaqueBorder: RGB;
+}
+
+/** Category label without the trailing VVIP table number (e.g. "VVIP TABLE N-1" -> "VVIP TABLE"). */
+function getDisplayCategory(ticket: TicketDocument): string {
+  const cat = toPdfSafeText(ticket.ticketCategory || 'GENERAL').toUpperCase();
+  const table = toPdfSafeText(ticket.tableNumber || '').toUpperCase();
+  if (table && cat.endsWith(` ${table}`)) {
+    return cat.slice(0, cat.length - table.length - 1).trim();
+  }
+  return cat;
+}
+
+function getTableNumber(ticket: TicketDocument): string {
+  return toPdfSafeText(ticket.tableNumber || '').toUpperCase().slice(0, 8);
+}
+
+function getCustomGuestName(ticket: TicketDocument): string {
+  return toPdfSafeText(ticket.customGuestName || '').slice(0, 40);
+}
+
+/**
+ * "Thank You for Purchasing" plaque copy for VVIP / VVIP Table, VIP Lounge and Premium Lounge.
+ * Returns null for every other category so their tickets stay unchanged.
+ */
+function resolveHospitalityCopy(ticket: TicketDocument): HospitalityCopy | null {
+  const upper = (ticket.ticketCategory || '').toUpperCase();
+  const table = getTableNumber(ticket);
+  if (upper.includes('VVIP')) {
+    return {
+      headline: 'Thank You for Purchasing',
+      sub: `${table ? `VVIP TABLE ${table}` : 'OFFICIAL VVIP PASS'}  |  JAY MEDIA MANAGEMENT`,
+      titleColor: rgb(0.42, 0.07, 0.18),
+      plaqueBg: rgb(0.998, 0.984, 0.945),
+      plaqueBorder: rgb(0.83, 0.64, 0.18),
+    };
+  }
+  if (upper.includes('PREMIUM')) {
+    return {
+      headline: 'Thank You for Purchasing',
+      sub: 'OFFICIAL PREMIUM LOUNGE PASS  |  JAY MEDIA MANAGEMENT',
+      titleColor: rgb(0.2, 0.16, 0.62),
+      plaqueBg: rgb(0.975, 0.975, 1),
+      plaqueBorder: rgb(0.76, 0.62, 0.22),
+    };
+  }
+  if (upper.includes('VIP')) {
+    return {
+      headline: 'Thank You for Purchasing',
+      sub: 'OFFICIAL VIP LOUNGE PASS  |  JAY MEDIA MANAGEMENT',
+      titleColor: rgb(0.55, 0.26, 0.03),
+      plaqueBg: rgb(0.998, 0.985, 0.945),
+      plaqueBorder: rgb(0.85, 0.64, 0.18),
+    };
+  }
+  return null;
+}
+
+function drawGoldDiamond(page: PDFPage, cx: number, cy: number, r: number, color: RGB): void {
+  const steps = 5;
+  const sliceH = (r * 2) / steps;
+  for (let i = 0; i < steps; i += 1) {
+    const frac = i / (steps - 1);
+    const halfW = r * (1 - Math.abs(frac * 2 - 1));
+    page.drawRectangle({
+      x: cx - halfW,
+      y: cy - r + i * sliceH,
+      width: Math.max(0.6, halfW * 2),
+      height: sliceH + 0.15,
+      color,
+    });
+  }
+}
+
+/** Draws the gold-trimmed "Thank You for Purchasing" plaque with an optional GUEST: name row. */
+function drawHospitalityPlaque(params: {
+  page: PDFPage;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  copy: HospitalityCopy;
+  stripe: RGB;
+  guestName: string;
+  fontBold: PDFFont;
+  fontSerif: PDFFont;
+  scale?: number;
+}): void {
+  const { page, x, y, width, height, copy, stripe, guestName, fontBold, fontSerif } = params;
+  const s = params.scale ?? 1;
+  const centerX = x + width / 2;
+
+  page.drawRectangle({
+    x,
+    y,
+    width,
+    height,
+    color: copy.plaqueBg,
+    borderColor: copy.plaqueBorder,
+    borderWidth: 0.9,
+  });
+  page.drawRectangle({ x, y, width: 3.2 * s, height, color: stripe });
+  page.drawRectangle({ x: x + width - 3.2 * s, y, width: 3.2 * s, height, color: stripe });
+
+  const fitText = (text: string, font: PDFFont, size: number, maxW: number) => {
+    let sz = size;
+    while (sz > 5 && font.widthOfTextAtSize(text, sz) > maxW) sz -= 0.2;
+    return sz;
+  };
+  const innerW = width - 24 * s;
+
+  let headBaseY = y + height / 2 + 1.6 * s;
+  let subY = y + 6.3 * s;
+
+  if (guestName) {
+    const label = 'GUEST:';
+    const labelSize = 6.9 * s;
+    const nameSize = fitText(guestName, fontBold, 10.5 * s, innerW - fontBold.widthOfTextAtSize(label, labelSize) - 6);
+    const labelW = fontBold.widthOfTextAtSize(label, labelSize);
+    const nameW = fontBold.widthOfTextAtSize(guestName, nameSize);
+    const gap = 4.5 * s;
+    const startX = centerX - (labelW + gap + nameW) / 2;
+    const rowY = y + height - 14.2 * s;
+    page.drawText(label, { x: startX, y: rowY + 1, size: labelSize, font: fontBold, color: rgb(0.48, 0.44, 0.36) });
+    page.drawText(guestName, { x: startX + labelW + gap, y: rowY, size: nameSize, font: fontBold, color: rgb(0.08, 0.09, 0.16) });
+    page.drawLine({
+      start: { x: x + 18 * s, y: rowY - 5.3 * s },
+      end: { x: x + width - 18 * s, y: rowY - 5.3 * s },
+      thickness: 0.5,
+      color: rgb(0.89, 0.8, 0.56),
+    });
+    headBaseY = y + 15.2 * s;
+    subY = y + 5.5 * s;
+  } else {
+    headBaseY = y + 17.2 * s;
+  }
+
+  const headSize = fitText(copy.headline, fontSerif, (guestName ? 11.8 : 12.4) * s, innerW - 24 * s);
+  const headW = fontSerif.widthOfTextAtSize(copy.headline, headSize);
+  const headX = centerX - headW / 2;
+  page.drawText(copy.headline, { x: headX, y: headBaseY, size: headSize, font: fontSerif, color: copy.titleColor });
+  drawGoldDiamond(page, headX - 9 * s, headBaseY + headSize * 0.32, 2.4 * s, copy.plaqueBorder);
+  drawGoldDiamond(page, headX + headW + 9 * s, headBaseY + headSize * 0.32, 2.4 * s, copy.plaqueBorder);
+
+  const subSize = fitText(copy.sub, fontBold, 6.1 * s, innerW);
+  const subW = fontBold.widthOfTextAtSize(copy.sub, subSize);
+  page.drawText(copy.sub, { x: centerX - subW / 2, y: subY, size: subSize, font: fontBold, color: rgb(0.36, 0.38, 0.48) });
 }
 
 function splitEventTitle(rawEventName: string): {
@@ -596,9 +758,11 @@ function appendMobilePassPage(params: {
   fontRegular: PDFFont;
   fontBold: PDFFont;
   fontMono: PDFFont;
+  fontSerif: PDFFont;
   jayLogoImg: PDFImage | null;
   astraLogoImg: PDFImage | null;
   atifPortraitImg: PDFImage | null;
+  whiteBackground?: boolean;
 }): void {
   const {
     pdfDoc,
@@ -607,9 +771,11 @@ function appendMobilePassPage(params: {
     fontRegular,
     fontBold,
     fontMono,
+    fontSerif,
     jayLogoImg,
     astraLogoImg,
     atifPortraitImg,
+    whiteBackground,
   } = params;
 
   const width = 360;
@@ -617,14 +783,20 @@ function appendMobilePassPage(params: {
   const page = pdfDoc.addPage([width, height]);
   const centerX = width / 2;
 
-  const catUpper = toPdfSafeText(ticket.ticketCategory || 'GENERAL').toUpperCase();
+  const catUpper = getDisplayCategory(ticket);
+  const tableNo = getTableNumber(ticket);
+  const guestNameText = getCustomGuestName(ticket);
+  const hospitality = resolveHospitalityCopy(ticket);
+  const hasGuestRow = Boolean(hospitality && guestNameText);
   const theme = getCategoryTheme(catUpper);
   const seqNum = ticket.categorySequence ?? ticket.guestNumber ?? 1;
   const paddedSeq = String(seqNum).padStart(4, '0');
-  const stubCode = `${catUpper.slice(0, 18)} #${paddedSeq}`;
+  const stubCode = tableNo
+    ? `${catUpper.slice(0, 14)} (${tableNo}) #${paddedSeq}`
+    : `${catUpper.slice(0, 18)} #${paddedSeq}`;
   const isAtif = isAtifAslamEvent(ticket);
 
-  const outerBg = rgb(0.935, 0.935, 0.965);
+  const outerBg = whiteBackground ? rgb(1, 1, 1) : rgb(0.935, 0.935, 0.965);
   const heroBg = rgb(0.012, 0.035, 0.09); // #030917 midnight stage
   const gold = rgb(0.95, 0.74, 0.22);
 
@@ -661,7 +833,7 @@ function appendMobilePassPage(params: {
   // Layout vertical anchors (y = 0 at bottom)
   const footerH = 38;
   const footerTop = cardY + footerH; // 52
-  const tearY = 296;
+  const tearY = hospitality ? (hasGuestRow ? 270 : 284) : 296;
   const topBarH = 5;
   const heroH = 168;
   const heroTop = cardTop - topBarH; // 601
@@ -722,7 +894,7 @@ function appendMobilePassPage(params: {
     });
   }
 
-  const seqBadgeText = `#${paddedSeq}`;
+  const seqBadgeText = tableNo ? `${tableNo} | #${paddedSeq}` : `#${paddedSeq}`;
   const seqBadgeTextW = fontMono.widthOfTextAtSize(seqBadgeText, 8.8);
   const seqBadgeW = seqBadgeTextW + 12;
   const seqBadgeX = cardRight - 14 - seqBadgeW;
@@ -831,36 +1003,55 @@ function appendMobilePassPage(params: {
     color: rgb(0.56, 0.62, 0.77),
   });
 
-  // White Event Details Section (y = 296..430.5)
+  // White Event Details Section
   const bodyX = cardX + 18; // 32
   const bodyRight = cardRight - 18; // 328
+  const bodyW = bodyRight - bodyX;
+  // Hospitality tiers use a slightly tighter grid so the Thank You plaque fits above the tear line
+  const L = hospitality
+    ? { pillY: 399, div1: 390, label: 378, value: 365, detail: 354, div2: 0, ruleY: hasGuestRow ? 280.5 : 294.5 }
+    : { pillY: 395, div1: 382, label: 367, value: 352.5, detail: 340, div2: 327, ruleY: 310.3 };
 
-  // Category Pill + ADMIT ONE Badge
+  // Category Pill + optional TABLE badge + ADMIT ONE Badge
   const catLabel = catUpper.slice(0, 22);
-  const catTextW = fontBold.widthOfTextAtSize(catLabel, 10);
-  const pillW = Math.min(190, Math.max(106, catTextW + 24));
-  const pillY = 395;
-  page.drawRectangle({
-    x: bodyX,
-    y: pillY,
-    width: pillW,
-    height: 23,
-    color: theme.pillBg,
-  });
-  page.drawRectangle({
-    x: bodyX,
-    y: pillY + 20.5,
-    width: pillW,
-    height: 2.5,
-    color: theme.stripe,
-  });
+  const catFontSize = tableNo ? 9.6 : 10;
+  const catTextW = fontBold.widthOfTextAtSize(catLabel, catFontSize);
+  const pillW = tableNo
+    ? Math.min(150, Math.max(96, catTextW + 20))
+    : Math.min(190, Math.max(106, catTextW + 24));
+  const pillY = L.pillY;
+  page.drawRectangle({ x: bodyX, y: pillY, width: pillW, height: 23, color: theme.pillBg });
+  page.drawRectangle({ x: bodyX, y: pillY + 20.5, width: pillW, height: 2.5, color: theme.stripe });
   page.drawText(catLabel, {
     x: bodyX + (pillW - catTextW) / 2,
     y: pillY + 7.2,
-    size: 10,
+    size: catFontSize,
     font: fontBold,
     color: rgb(1, 1, 1),
   });
+
+  if (tableNo) {
+    const tblText = `TABLE: ${tableNo}`;
+    const tblTextW = fontBold.widthOfTextAtSize(tblText, 8.6);
+    const tblW = tblTextW + 16;
+    const tblX = bodyX + pillW + 7;
+    page.drawRectangle({
+      x: tblX,
+      y: pillY + 1,
+      width: tblW,
+      height: 21,
+      color: rgb(0.998, 0.975, 0.91),
+      borderColor: rgb(0.83, 0.62, 0.14),
+      borderWidth: 1,
+    });
+    page.drawText(tblText, {
+      x: tblX + (tblW - tblTextW) / 2,
+      y: pillY + 7.7,
+      size: 8.6,
+      font: fontBold,
+      color: rgb(0.42, 0.07, 0.18),
+    });
+  }
 
   const admitTag = 'ADMIT ONE';
   const admitTagTextW = fontBold.widthOfTextAtSize(admitTag, 7.6);
@@ -885,8 +1076,8 @@ function appendMobilePassPage(params: {
 
   // Divider 1
   page.drawLine({
-    start: { x: bodyX, y: 382 },
-    end: { x: bodyRight, y: 382 },
+    start: { x: bodyX, y: L.div1 },
+    end: { x: bodyRight, y: L.div1 },
     thickness: 0.6,
     color: rgb(0.89, 0.88, 0.94),
   });
@@ -894,81 +1085,91 @@ function appendMobilePassPage(params: {
   // 2-Column Metadata Row (Date & Show Time | Venue)
   const dateParts = splitDateDisplay(ticket.eventDateDisplay);
   const venueParts = splitVenueParts(ticket.venue);
-  const col2X = bodyX + 158;
+  const col2X = bodyX + 166;
+  const col1MaxW = col2X - bodyX - 8;
+  const col2MaxW = bodyRight - col2X;
+  const fitSize = (text: string, font: PDFFont, size: number, maxW: number) => {
+    let sz = size;
+    while (sz > 6 && font.widthOfTextAtSize(text, sz) > maxW) sz -= 0.2;
+    return sz;
+  };
 
-  page.drawText('DATE & SHOW TIME', {
+  const datePrimary = dateParts.primary.slice(0, 40);
+  const dateDetail = toPdfSafeText(
+    `${ticket.eventTime || '6:00 PM Onwards'}${dateParts.secondary ? ` ${dateParts.secondary}` : ''}`
+  ).slice(0, 48);
+  const venuePrimary = venueParts.primary.slice(0, 34);
+  const venueDetail = venueParts.secondary.slice(0, 36);
+
+  page.drawText('DATE & SHOW TIME', { x: bodyX, y: L.label, size: 6.9, font: fontBold, color: rgb(0.46, 0.44, 0.56) });
+  page.drawText(datePrimary, {
     x: bodyX,
-    y: 367,
-    size: 6.9,
-    font: fontBold,
-    color: rgb(0.46, 0.44, 0.56),
-  });
-  page.drawText(dateParts.primary.slice(0, 24), {
-    x: bodyX,
-    y: 352.5,
-    size: 10,
+    y: L.value,
+    size: fitSize(datePrimary, fontBold, 9.4, col1MaxW),
     font: fontBold,
     color: rgb(0.09, 0.1, 0.18),
   });
-  page.drawText(
-    toPdfSafeText(
-      `${ticket.eventTime || '6:00 PM Onwards'}${dateParts.secondary ? ` ${dateParts.secondary}` : ''}`
-    ).slice(0, 28),
-    {
-      x: bodyX,
-      y: 340,
-      size: 7.8,
-      font: fontRegular,
-      color: rgb(0.38, 0.4, 0.49),
-    }
-  );
-
-  page.drawText('VENUE', {
-    x: col2X,
-    y: 367,
-    size: 6.9,
-    font: fontBold,
-    color: rgb(0.46, 0.44, 0.56),
-  });
-  page.drawText(venueParts.primary.slice(0, 22), {
-    x: col2X,
-    y: 352.5,
-    size: 10,
-    font: fontBold,
-    color: rgb(0.09, 0.1, 0.18),
-  });
-  page.drawText(venueParts.secondary.slice(0, 24), {
-    x: col2X,
-    y: 340,
-    size: 7.8,
+  page.drawText(dateDetail, {
+    x: bodyX,
+    y: L.detail,
+    size: fitSize(dateDetail, fontRegular, 7.4, col1MaxW),
     font: fontRegular,
     color: rgb(0.38, 0.4, 0.49),
   });
 
-  // Divider 2
-  page.drawLine({
-    start: { x: bodyX, y: 327 },
-    end: { x: bodyRight, y: 327 },
-    thickness: 0.6,
-    color: rgb(0.89, 0.88, 0.94),
+  page.drawText('VENUE', { x: col2X, y: L.label, size: 6.9, font: fontBold, color: rgb(0.46, 0.44, 0.56) });
+  page.drawText(venuePrimary, {
+    x: col2X,
+    y: L.value,
+    size: fitSize(venuePrimary, fontBold, 9.4, col2MaxW),
+    font: fontBold,
+    color: rgb(0.09, 0.1, 0.18),
+  });
+  page.drawText(venueDetail, {
+    x: col2X,
+    y: L.detail,
+    size: fitSize(venueDetail, fontRegular, 7.4, col2MaxW),
+    font: fontRegular,
+    color: rgb(0.38, 0.4, 0.49),
   });
 
+  if (hospitality) {
+    // Gold-trimmed "Thank You for Purchasing" plaque (with optional GUEST: name row)
+    const plaqueH = hasGuestRow ? 49 : 33;
+    const plaqueY = hasGuestRow ? 297 : 312;
+    drawHospitalityPlaque({
+      page,
+      x: bodyX,
+      y: plaqueY,
+      width: bodyW,
+      height: plaqueH,
+      copy: hospitality,
+      stripe: theme.stripe,
+      guestName: hasGuestRow ? guestNameText : '',
+      fontBold,
+      fontSerif,
+    });
+  } else {
+    // Divider 2
+    page.drawLine({
+      start: { x: bodyX, y: L.div2 },
+      end: { x: bodyRight, y: L.div2 },
+      thickness: 0.6,
+      color: rgb(0.89, 0.88, 0.94),
+    });
+  }
+
   // Entry Security Rule Row
-  page.drawCircle({
-    x: bodyX + 3.5,
-    y: 313,
-    size: 2.8,
-    color: rgb(0.05, 0.6, 0.36),
-  });
+  page.drawCircle({ x: bodyX + 3.5, y: L.ruleY + 2.7, size: 2.8, color: rgb(0.05, 0.6, 0.36) });
   page.drawText('Single Entry Only  |  Locks automatically on first gate scan', {
     x: bodyX + 11,
-    y: 310.3,
+    y: L.ruleY,
     size: 7.9,
     font: fontBold,
     color: rgb(0.04, 0.44, 0.27),
   });
 
-  // Tinted QR Gate Zone (y = 52..296)
+  // Tinted QR Gate Zone
   page.drawRectangle({
     x: cardX,
     y: footerTop,
@@ -992,18 +1193,18 @@ function appendMobilePassPage(params: {
   const scanHeadingW = fontBold.widthOfTextAtSize(scanHeading, 7.6);
   page.drawText(scanHeading, {
     x: centerX - scanHeadingW / 2,
-    y: tearY - 22,
+    y: tearY - (hospitality ? 17 : 22),
     size: 7.6,
     font: fontBold,
     color: rgb(0.24, 0.18, 0.45),
   });
 
-  const qrSize = 152;
-  const qrPad = 8;
-  const qrBoxW = qrSize + qrPad * 2; // 168
-  const qrBoxH = qrSize + qrPad * 2; // 168
+  const qrSize = hospitality ? (hasGuestRow ? 136 : 144) : 152;
+  const qrPad = hospitality ? 7 : 8;
+  const qrBoxW = qrSize + qrPad * 2;
+  const qrBoxH = qrSize + qrPad * 2;
   const qrBoxX = centerX - qrBoxW / 2;
-  const qrBoxY = 98;
+  const qrBoxY = hospitality ? (hasGuestRow ? 94 : 96) : 98;
 
   page.drawRectangle({
     x: qrBoxX,
@@ -1028,11 +1229,12 @@ function appendMobilePassPage(params: {
 
   const uniqueTicketNo = toPdfSafeText(ticket.ticketId || '').slice(0, 38);
   if (uniqueTicketNo) {
-    const tIdW = fontMono.widthOfTextAtSize(uniqueTicketNo, 8.6);
+    const tIdSize = hospitality ? 8 : 8.6;
+    const tIdW = fontMono.widthOfTextAtSize(uniqueTicketNo, tIdSize);
     page.drawText(uniqueTicketNo, {
       x: centerX - tIdW / 2,
-      y: 80,
-      size: 8.6,
+      y: hospitality ? 78.5 : 80,
+      size: tIdSize,
       font: fontMono,
       color: rgb(0.18, 0.12, 0.42),
     });
@@ -1107,9 +1309,11 @@ function appendLanyardBadgePage(params: {
   fontRegular: PDFFont;
   fontBold: PDFFont;
   fontMono: PDFFont;
+  fontSerif: PDFFont;
   jayLogoImg: PDFImage | null;
   astraLogoImg: PDFImage | null;
   atifPortraitImg: PDFImage | null;
+  whiteBackground?: boolean;
 }): void {
   const {
     pdfDoc,
@@ -1118,9 +1322,11 @@ function appendLanyardBadgePage(params: {
     fontRegular,
     fontBold,
     fontMono,
+    fontSerif,
     jayLogoImg,
     astraLogoImg,
     atifPortraitImg,
+    whiteBackground,
   } = params;
 
   const width = 298;
@@ -1128,13 +1334,17 @@ function appendLanyardBadgePage(params: {
   const page = pdfDoc.addPage([width, height]);
   const centerX = width / 2;
 
-  const catUpper = toPdfSafeText(ticket.ticketCategory || 'GENERAL').toUpperCase();
+  const catUpper = getDisplayCategory(ticket);
+  const tableNo = getTableNumber(ticket);
+  const guestNameText = getCustomGuestName(ticket);
+  const hospitality = resolveHospitalityCopy(ticket);
+  const hasGuestRow = Boolean(hospitality && guestNameText);
   const theme = getCategoryTheme(catUpper);
   const seqNum = ticket.categorySequence ?? ticket.guestNumber ?? 1;
   const paddedSeq = String(seqNum).padStart(4, '0');
   const isAtif = isAtifAslamEvent(ticket);
 
-  const outerBg = rgb(0.935, 0.935, 0.965);
+  const outerBg = whiteBackground ? rgb(1, 1, 1) : rgb(0.935, 0.935, 0.965);
   const heroBg = rgb(0.012, 0.035, 0.09); // #030917 midnight stage
   const gold = rgb(0.95, 0.74, 0.22);
 
@@ -1242,7 +1452,9 @@ function appendLanyardBadgePage(params: {
     color: rgb(1, 1, 1),
   });
 
-  const passMeta = `PASS #${paddedSeq}  |  ADMIT ONE  |  SINGLE ENTRY`;
+  const passMeta = tableNo
+    ? `TABLE ${tableNo}  |  PASS #${paddedSeq}  |  ADMIT ONE`
+    : `PASS #${paddedSeq}  |  ADMIT ONE  |  SINGLE ENTRY`;
   const passMetaW = fontMono.widthOfTextAtSize(passMeta, 7.2);
   page.drawText(passMeta, {
     x: centerX - passMetaW / 2,
@@ -1382,22 +1594,40 @@ function appendLanyardBadgePage(params: {
     color: theme.softTint,
   });
 
-  const scanHeader = 'SCAN AT ENTRY GATE';
-  const scanHeaderW = fontBold.widthOfTextAtSize(scanHeader, 7.2);
-  page.drawText(scanHeader, {
-    x: centerX - scanHeaderW / 2,
-    y: heroY - 16,
-    size: 7.2,
-    font: fontBold,
-    color: rgb(0.24, 0.18, 0.45),
-  });
+  if (hospitality) {
+    // Compact "Thank You for Purchasing" plaque replaces the scan header on hospitality tiers
+    const plaqueH = hasGuestRow ? 36 : 27;
+    drawHospitalityPlaque({
+      page,
+      x: cardX + 10,
+      y: heroY - 4.5 - plaqueH,
+      width: cardW - 20,
+      height: plaqueH,
+      copy: hospitality,
+      stripe: theme.stripe,
+      guestName: hasGuestRow ? guestNameText : '',
+      fontBold,
+      fontSerif,
+      scale: 0.78,
+    });
+  } else {
+    const scanHeader = 'SCAN AT ENTRY GATE';
+    const scanHeaderW = fontBold.widthOfTextAtSize(scanHeader, 7.2);
+    page.drawText(scanHeader, {
+      x: centerX - scanHeaderW / 2,
+      y: heroY - 16,
+      size: 7.2,
+      font: fontBold,
+      color: rgb(0.24, 0.18, 0.45),
+    });
+  }
 
-  const qrSize = 114;
+  const qrSize = hospitality ? (hasGuestRow ? 96 : 104) : 114;
   const qrPad = 6;
-  const qrBoxW = qrSize + qrPad * 2; // 126
-  const qrBoxH = qrSize + qrPad * 2; // 126
+  const qrBoxW = qrSize + qrPad * 2;
+  const qrBoxH = qrSize + qrPad * 2;
   const qrBoxX = centerX - qrBoxW / 2;
-  const qrBoxY = 78;
+  const qrBoxY = hospitality ? 74 : 78;
 
   page.drawRectangle({
     x: qrBoxX,
@@ -1425,7 +1655,7 @@ function appendLanyardBadgePage(params: {
     const tIdW = fontMono.widthOfTextAtSize(uniqueTicketNo, 7.6);
     page.drawText(uniqueTicketNo, {
       x: centerX - tIdW / 2,
-      y: 64.5,
+      y: hospitality ? 63 : 64.5,
       size: 7.6,
       font: fontMono,
       color: rgb(0.18, 0.12, 0.42),
@@ -1468,19 +1698,56 @@ function appendLanyardBadgePage(params: {
   });
 }
 
+export type TicketPdfLayout = 'auto' | 'a4_4up' | 'single';
+
+function drawA4QuarterCutGuides(
+  page: PDFPage,
+  pageWidth: number,
+  pageHeight: number
+): void {
+  const guideColor = rgb(0.84, 0.85, 0.89);
+  const midX = pageWidth / 2;
+  const midY = pageHeight / 2;
+
+  for (let y = 16; y < pageHeight - 16; y += 10) {
+    page.drawLine({
+      start: { x: midX, y },
+      end: { x: midX, y: Math.min(y + 4, pageHeight - 16) },
+      thickness: 0.6,
+      color: guideColor,
+    });
+  }
+
+  for (let x = 16; x < pageWidth - 16; x += 10) {
+    page.drawLine({
+      start: { x, y: midY },
+      end: { x: Math.min(x + 4, pageWidth - 16), y: midY },
+      thickness: 0.6,
+      color: guideColor,
+    });
+  }
+}
+
 /**
- * Generates a multi-page PDF containing one individual vector-QR pass per ticket
- * in either Mobile / Wallet Pass format (`mobile_pass`, 360x620pt) or
- * A6 Lanyard Hanging Badge format (`lanyard_badge`, 298x420pt).
+ * Generates a PDF containing individual vector-QR passes for each ticket.
+ * When more than 1 ticket is generated (`layout = 'auto'`), arranges 4 passes
+ * per A4 portrait page (2x2 grid) for printing; a single ticket keeps its compact card size.
  */
 export async function generateConcertBookingPdf(
   tickets: TicketDocument[],
   issuedWithTokens?: IssuedTicketWithToken[],
-  options?: { assetBaseUrl?: string; design?: TicketPdfDesign }
+  options?: {
+    assetBaseUrl?: string;
+    design?: TicketPdfDesign;
+    layout?: TicketPdfLayout;
+  }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const first = tickets[0];
   const design: TicketPdfDesign = options?.design ?? 'mobile_pass';
+  const layoutMode: TicketPdfLayout = options?.layout ?? 'auto';
+  const useA4FourUp =
+    layoutMode === 'a4_4up' || (layoutMode === 'auto' && tickets.length > 1);
   const designTitle = design === 'lanyard_badge' ? 'Lanyard Passes' : 'E-Tickets';
 
   pdfDoc.setTitle(
@@ -1489,19 +1756,6 @@ export async function generateConcertBookingPdf(
   pdfDoc.setAuthor('JAY MEDIA Management Pvt. Ltd.');
   pdfDoc.setSubject(toPdfSafeText(first?.eventName || 'Event Pass'));
 
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
-
-  const needsAtifPortrait = tickets.some((t) => isAtifAslamEvent(t));
-  const { jayLogoImg, astraLogoImg, atifPortraitImg } = await loadBrandAssets(
-    pdfDoc,
-    {
-      assetBaseUrl: options?.assetBaseUrl,
-      includeAtifPortrait: needsAtifPortrait,
-    }
-  );
-
   const tokenByTicketId = new Map<string, string>();
   if (issuedWithTokens) {
     for (const item of issuedWithTokens) {
@@ -1509,27 +1763,146 @@ export async function generateConcertBookingPdf(
     }
   }
 
+  const needsAtifPortrait = tickets.some((t) => isAtifAslamEvent(t));
+
+  if (!useA4FourUp) {
+    const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+    const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
+    const fontSerif = await pdfDoc.embedFont(StandardFonts.TimesRomanBoldItalic);
+
+    const { jayLogoImg, astraLogoImg, atifPortraitImg } = await loadBrandAssets(
+      pdfDoc,
+      {
+        assetBaseUrl: options?.assetBaseUrl,
+        includeAtifPortrait: needsAtifPortrait,
+      }
+    );
+
+    for (const ticket of tickets) {
+      const rawToken = resolveRawTokenForTicket(
+        ticket,
+        tokenByTicketId.get(ticket.ticketId)
+      );
+      const pageArgs = {
+        pdfDoc,
+        ticket,
+        rawToken,
+        fontRegular,
+        fontBold,
+        fontMono,
+        fontSerif,
+        jayLogoImg,
+        astraLogoImg,
+        atifPortraitImg,
+      };
+
+      if (design === 'lanyard_badge') {
+        appendLanyardBadgePage(pageArgs);
+      } else {
+        appendMobilePassPage(pageArgs);
+      }
+    }
+
+    return pdfDoc.save();
+  }
+
+  // Multi-ticket A4 2x2 print sheet (4 passes per A4 portrait page)
+  const srcDoc = await PDFDocument.create();
+  const fontRegular = await srcDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await srcDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontMono = await srcDoc.embedFont(StandardFonts.CourierBold);
+  const fontSerif = await srcDoc.embedFont(StandardFonts.TimesRomanBoldItalic);
+
+  const { jayLogoImg, astraLogoImg, atifPortraitImg } = await loadBrandAssets(
+    srcDoc,
+    {
+      assetBaseUrl: options?.assetBaseUrl,
+      includeAtifPortrait: needsAtifPortrait,
+    }
+  );
+
   for (const ticket of tickets) {
     const rawToken = resolveRawTokenForTicket(
       ticket,
       tokenByTicketId.get(ticket.ticketId)
     );
     const pageArgs = {
-      pdfDoc,
+      pdfDoc: srcDoc,
       ticket,
       rawToken,
       fontRegular,
       fontBold,
       fontMono,
+      fontSerif,
       jayLogoImg,
       astraLogoImg,
       atifPortraitImg,
+      whiteBackground: true,
     };
 
     if (design === 'lanyard_badge') {
       appendLanyardBadgePage(pageArgs);
     } else {
       appendMobilePassPage(pageArgs);
+    }
+  }
+
+  const cropBox =
+    design === 'lanyard_badge'
+      ? { left: 9, bottom: 7, right: 291, top: 411 }
+      : { left: 13, bottom: 11, right: 349, top: 607 };
+
+  await srcDoc.flush();
+  const srcPages = srcDoc.getPages();
+  const embeddedCards = await pdfDoc.embedPages(
+    srcPages,
+    srcPages.map(() => cropBox)
+  );
+
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const cols = 2;
+  const rows = 2;
+  const perPage = cols * rows;
+  const marginX = 20;
+  const marginY = 18;
+  const gapX = 14;
+  const gapY = 14;
+  const cellW = (pageWidth - marginX * 2 - gapX) / cols;
+  const cellH = (pageHeight - marginY * 2 - gapY) / rows;
+
+  for (let startIdx = 0; startIdx < embeddedCards.length; startIdx += perPage) {
+    const a4Page = pdfDoc.addPage([pageWidth, pageHeight]);
+    a4Page.drawRectangle({
+      x: 0,
+      y: 0,
+      width: pageWidth,
+      height: pageHeight,
+      color: rgb(1, 1, 1),
+    });
+    drawA4QuarterCutGuides(a4Page, pageWidth, pageHeight);
+
+    const slice = embeddedCards.slice(startIdx, startIdx + perPage);
+    for (let slotIdx = 0; slotIdx < slice.length; slotIdx += 1) {
+      const card = slice[slotIdx];
+      const col = slotIdx % cols;
+      const row = Math.floor(slotIdx / cols);
+      const cellX = marginX + col * (cellW + gapX);
+      const cellBottom = pageHeight - marginY - (row + 1) * cellH - row * gapY;
+
+      const scale = Math.min(cellW / card.width, cellH / card.height);
+      const drawW = card.width * scale;
+      const drawH = card.height * scale;
+      const drawX = cellX + (cellW - drawW) / 2;
+      const drawY = cellBottom + (cellH - drawH) / 2;
+
+      a4Page.drawPage(card, {
+        x: drawX,
+        y: drawY,
+        xScale: scale,
+        yScale: scale,
+      });
     }
   }
 
@@ -1663,9 +2036,10 @@ export async function generateCompactQrGridPdf(
         errorCorrectionLevel: 'H',
       });
 
-      const eventHeading = toPdfSafeText(
-        ticket.eventName || 'JAY MEDIA Official Event'
-      ).slice(0, 26);
+      const gridGuest = getCustomGuestName(ticket);
+      const eventHeading = gridGuest
+        ? `Guest: ${gridGuest}`.slice(0, 30)
+        : toPdfSafeText(ticket.eventName || 'JAY MEDIA Official Event').slice(0, 26);
       page.drawText(eventHeading, {
         x: cellX + 8,
         y: qrY - 12,
