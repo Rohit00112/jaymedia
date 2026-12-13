@@ -203,6 +203,10 @@ export interface TicketDocument {
   totalGuestsInBooking: number;
   guestName: string;
   ticketCategory: string;
+  /** Optional VVIP table assignment (e.g. N-1..N-20, I-1..I-20) */
+  tableNumber?: string;
+  /** Optional real guest name entered by admin (VVIP / Premium Lounge passes) */
+  customGuestName?: string;
   unitPrice: number;
   amountPaid: number;
   currency: 'NPR';
@@ -519,6 +523,18 @@ export interface QrBatchCategorySummary {
   quantity: number;
   guestPrefix: string;
   codePrefix: string;
+  tableNumber?: string;
+  namedCount?: number;
+}
+
+/** Official VVIP table numbers: N-1..N-20 and I-1..I-20 */
+export const VVIP_TABLE_NUMBERS: readonly string[] = [
+  ...Array.from({ length: 20 }, (_, i) => `N-${i + 1}`),
+  ...Array.from({ length: 20 }, (_, i) => `I-${i + 1}`),
+];
+
+export function isVvipTableNumber(value: string): boolean {
+  return VVIP_TABLE_NUMBERS.includes(value.trim().toUpperCase());
 }
 
 export interface QrBatchScanStats {
@@ -563,7 +579,22 @@ export const qrBatchCategoryInputSchema = z.object({
     .min(1, { message: 'Category quantity must be at least 1.' })
     .max(5000, { message: 'Single category cannot exceed 5,000 passes.' }),
   guestPrefix: z.string().trim().max(60).optional(),
-});
+  tableNumber: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .refine((v) => v === '' || isVvipTableNumber(v), {
+      message: 'Table number must be N-1 to N-20 or I-1 to I-20.',
+    })
+    .optional(),
+  guestNames: z
+    .array(z.string().trim().max(80, { message: 'Guest name is too long (max 80).' }))
+    .max(5000)
+    .optional(),
+}).refine(
+  (row) => (row.guestNames?.filter((n) => n.length > 0).length ?? 0) <= row.quantity,
+  { message: 'More guest names than pass quantity in a category row.' }
+);
 
 export const createQrBatchRequestSchema = z
   .object({
@@ -574,13 +605,13 @@ export const createQrBatchRequestSchema = z
     categories: z
       .array(qrBatchCategoryInputSchema)
       .min(1, { message: 'Add at least one ticket category.' })
-      .max(20),
+      .max(60),
   })
   .refine(
     (data) => {
       const seen = new Set<string>();
       for (const item of data.categories) {
-        const key = item.category.trim().toLowerCase();
+        const key = `${item.category.trim().toLowerCase()}|${(item.tableNumber || '').toUpperCase()}`;
         if (seen.has(key)) return false;
         seen.add(key);
       }
@@ -588,7 +619,7 @@ export const createQrBatchRequestSchema = z
     },
     {
       message:
-        'Duplicate category names in one batch are not allowed. Combine quantities into a single row or use distinct category names.',
+        'Duplicate category (or same VVIP table) in one batch is not allowed. Combine quantities into a single row or use distinct names/tables.',
     }
   )
   .refine(

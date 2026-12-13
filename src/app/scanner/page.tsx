@@ -55,6 +55,8 @@ interface VerifyTicketScanResponse {
     totalGuestsInBooking: number;
     guestName: string;
     ticketCategory: string;
+    tableNumber?: string;
+    customGuestName?: string;
     checkedInAt: string | null;
     gateId: string | null;
     gateName: string | null;
@@ -1359,6 +1361,11 @@ export default function GateScannerPage() {
                           ? ` #${String(ticketOverlay.ticket.categorySequence).padStart(4, '0')}`
                           : ` (${ticketOverlay.ticket?.guestNumber ?? 1}/${ticketOverlay.ticket?.totalGuestsInBooking ?? 1})`}
                       </p>
+                      {ticketOverlay.ticket?.tableNumber && (
+                        <span className="mt-1 inline-block rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900">
+                          TABLE: {ticketOverlay.ticket.tableNumber}
+                        </span>
+                      )}
                     </div>
                     <div>
                       <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">

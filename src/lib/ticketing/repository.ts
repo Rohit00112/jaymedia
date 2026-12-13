@@ -3269,6 +3269,8 @@ export interface VerifyTicketScanResponse {
     totalGuestsInBooking: number;
     guestName: string;
     ticketCategory: string;
+    tableNumber?: string;
+    customGuestName?: string;
     checkedInAt: string | null;
     gateId: string | null;
     gateName: string | null;
@@ -3301,6 +3303,8 @@ function buildTicketSummaryForScan(
     totalGuestsInBooking: ticket.totalGuestsInBooking || 1,
     guestName: ticket.guestName || ticket.customerName,
     ticketCategory: ticket.ticketCategory,
+    ...(ticket.tableNumber ? { tableNumber: ticket.tableNumber } : {}),
+    ...(ticket.customGuestName ? { customGuestName: ticket.customGuestName } : {}),
     checkedInAt:
       checkedInAtOverride !== undefined
         ? checkedInAtOverride
@@ -5653,6 +5657,7 @@ export async function updateAdminTicketingConfig(params: {
 
 function buildCategoryCodePrefix(category: string): string {
   const upper = category.trim().toUpperCase();
+  if (upper.includes('VVIP')) return 'VVIP';
   if (upper.includes('VIP')) return 'VIP';
   if (upper.includes('PREMIUM')) return 'PRM';
   if (upper.includes('TABLE')) return 'TBL';
@@ -5692,15 +5697,29 @@ export async function generateBulkGuestQrBatch(
   let globalGuestSeq = 0;
 
   for (const catInput of params.categories) {
-    const cleanCategory = catInput.category.trim();
-    const codePrefix = buildCategoryCodePrefix(cleanCategory);
+    const baseCategory = catInput.category.trim();
+    const tableNumber = (catInput.tableNumber || '').trim().toUpperCase();
+    // Each VVIP table is its own category key (e.g. "VVIP TABLE N-1") so stats,
+    // exports and duplicate checks stay per-table without schema changes elsewhere.
+    const cleanCategory =
+      tableNumber && !baseCategory.toUpperCase().endsWith(tableNumber)
+        ? `${baseCategory} ${tableNumber}`
+        : baseCategory;
+    const codePrefix = tableNumber
+      ? `${buildCategoryCodePrefix(baseCategory)}-${tableNumber.replace('-', '')}`
+      : buildCategoryCodePrefix(cleanCategory);
     const guestPrefix = catInput.guestPrefix?.trim() || cleanCategory;
+    const namedList = (catInput.guestNames ?? []).map((n) =>
+      n.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 80)
+    );
 
     categorySummaries.push({
       category: cleanCategory,
       quantity: catInput.quantity,
       guestPrefix,
       codePrefix,
+      ...(tableNumber ? { tableNumber } : {}),
+      namedCount: namedList.filter(Boolean).length,
     });
 
     for (let idx = 1; idx <= catInput.quantity; idx += 1) {
@@ -5710,7 +5729,9 @@ export async function generateBulkGuestQrBatch(
       const rawToken = generateCryptographicQrToken();
       const qrTokenHash = hashQrToken(rawToken);
       const qrTokenEncrypted = encryptQrTokenForStorage(rawToken);
-      const guestName = `${guestPrefix} #${String(idx).padStart(4, '0')}`;
+      const customGuestName = namedList[idx - 1] || '';
+      const guestName =
+        customGuestName || `${guestPrefix} #${String(idx).padStart(4, '0')}`;
 
       const ticketDoc: TicketDocument = {
         ticketId,
@@ -5730,6 +5751,8 @@ export async function generateBulkGuestQrBatch(
         totalGuestsInBooking: totalQuantity,
         guestName,
         ticketCategory: cleanCategory,
+        ...(tableNumber ? { tableNumber } : {}),
+        ...(customGuestName ? { customGuestName } : {}),
         unitPrice: 0,
         amountPaid: 0,
         currency: 'NPR',
