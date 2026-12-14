@@ -341,14 +341,36 @@ function getCategoryAccentRgb(category: string) {
   return getCategoryTheme(category).pillBg;
 }
 
+function isHospitalityTierCategory(category: string): boolean {
+  const upper = category.trim().toUpperCase();
+  return (
+    upper.includes('LOUNGE') ||
+    (upper.includes('VVIP') &&
+      (upper.includes('TABLE') || upper.includes('HOSPITALITY'))) ||
+    upper.includes('PREMIUM')
+  );
+}
+
 function getCategoryTheme(category: string): CategoryTheme {
   const upper = category.toUpperCase();
+  const isHospitality = isHospitalityTierCategory(upper);
+
   if (upper.includes('VVIP')) {
+    if (isHospitality) {
+      // Untouched VVIP Lounge / VVIP Table theme (Royal Burgundy & Gold)
+      return {
+        pillBg: rgb(0.42, 0.07, 0.18),
+        stripe: rgb(0.95, 0.74, 0.22),
+        bracket: rgb(0.52, 0.1, 0.22),
+        softTint: rgb(0.995, 0.968, 0.974),
+      };
+    }
+    // Standalone VVIP pass theme (Royal Amethyst & Gold, General layout)
     return {
-      pillBg: rgb(0.42, 0.07, 0.18),
-      stripe: rgb(0.95, 0.74, 0.22),
-      bracket: rgb(0.52, 0.1, 0.22),
-      softTint: rgb(0.995, 0.968, 0.974),
+      pillBg: rgb(0.32, 0.08, 0.44),
+      stripe: rgb(0.92, 0.72, 0.22),
+      bracket: rgb(0.42, 0.12, 0.56),
+      softTint: rgb(0.978, 0.955, 0.995),
     };
   }
   if (upper.includes('PREMIUM')) {
@@ -360,11 +382,21 @@ function getCategoryTheme(category: string): CategoryTheme {
     };
   }
   if (upper.includes('VIP')) {
+    if (isHospitality) {
+      // Untouched VIP Lounge theme (Warm Amber & Gold)
+      return {
+        pillBg: rgb(0.68, 0.34, 0.04),
+        stripe: rgb(0.95, 0.74, 0.22),
+        bracket: rgb(0.76, 0.44, 0.06),
+        softTint: rgb(0.995, 0.975, 0.935),
+      };
+    }
+    // Standalone VIP pass theme (Royal Sapphire & Sky Blue, General layout)
     return {
-      pillBg: rgb(0.68, 0.34, 0.04),
-      stripe: rgb(0.95, 0.74, 0.22),
-      bracket: rgb(0.76, 0.44, 0.06),
-      softTint: rgb(0.995, 0.975, 0.935),
+      pillBg: rgb(0.06, 0.3, 0.55),
+      stripe: rgb(0.22, 0.68, 0.92),
+      bracket: rgb(0.08, 0.38, 0.68),
+      softTint: rgb(0.945, 0.975, 0.998),
     };
   }
   if (upper.includes('TABLE')) {
@@ -442,16 +474,20 @@ function getCustomGuestName(ticket: TicketDocument): string {
 }
 
 /**
- * "Thank You for Purchasing" plaque copy for VVIP / VVIP Table, VIP Lounge and Premium Lounge.
- * Returns null for every other category so their tickets stay unchanged.
+ * "Thank You for Purchasing" plaque copy strictly for Lounge / VVIP Table hospitality passes
+ * (VVIP TABLE, VVIP LOUNGE, VIP LOUNGE, PREMIUM LOUNGE).
+ * Standalone VVIP, VIP, GENERAL, and all other tiers return null so they use the standard layout.
  */
 function resolveHospitalityCopy(ticket: TicketDocument): HospitalityCopy | null {
   const upper = (ticket.ticketCategory || '').toUpperCase();
   const table = getTableNumber(ticket);
+  if (!isHospitalityTierCategory(upper)) {
+    return null;
+  }
   if (upper.includes('VVIP')) {
     return {
       headline: 'Thank You for Purchasing',
-      sub: `${table ? `VVIP TABLE ${table}` : 'OFFICIAL VVIP PASS'}  |  JAY MEDIA MANAGEMENT`,
+      sub: `${table ? `VVIP TABLE ${table}` : 'OFFICIAL VVIP LOUNGE PASS'}  |  JAY MEDIA MANAGEMENT`,
       titleColor: rgb(0.42, 0.07, 0.18),
       plaqueBg: rgb(0.998, 0.984, 0.945),
       plaqueBorder: rgb(0.83, 0.64, 0.18),

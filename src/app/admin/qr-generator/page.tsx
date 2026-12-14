@@ -55,7 +55,11 @@ function isVvipTableCategory(category: string): boolean {
 
 function supportsGuestNames(category: string): boolean {
   const upper = category.trim().toUpperCase();
-  return upper.includes('VVIP') || upper.includes('PREMIUM');
+  const isLoungeOrTable =
+    upper.includes('LOUNGE') ||
+    upper.includes('TABLE') ||
+    upper.includes('HOSPITALITY');
+  return (upper.includes('VVIP') && isLoungeOrTable) || upper.includes('PREMIUM');
 }
 
 /**
@@ -110,8 +114,10 @@ const CATEGORY_PRESETS = [
   'VVIP TABLE',
   'VVIP LOUNGE',
   'VIP LOUNGE',
-  'TABLE ACCESS',
   'PREMIUM LOUNGE',
+  'VVIP',
+  'VIP',
+  'TABLE ACCESS',
   'GENERAL',
   'GOLD',
   'SILVER',
