@@ -59,7 +59,11 @@ function supportsGuestNames(category: string): boolean {
     upper.includes('LOUNGE') ||
     upper.includes('TABLE') ||
     upper.includes('HOSPITALITY');
-  return (upper.includes('VVIP') && isLoungeOrTable) || upper.includes('PREMIUM');
+  return (
+    (upper.includes('VVIP') && isLoungeOrTable) ||
+    upper.includes('PREMIUM') ||
+    upper.includes('CREATOR')
+  );
 }
 
 /**
@@ -1212,7 +1216,9 @@ export default function AdminQrGeneratorPage() {
                         htmlFor={`names-input-${row.id}`}
                         className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
                       >
-                        Optional Guest Names (Bulk: 1. Name, 2. Name, 3. Name)
+                        {row.category.trim().toUpperCase().includes('CREATOR')
+                          ? 'Optional Creator Names (Bulk: 1. Name, 2. Name, 3. Name)'
+                          : 'Optional Guest Names (Bulk: 1. Name, 2. Name, 3. Name)'}
                       </label>
                       <div className="flex items-center gap-2">
                         <span
