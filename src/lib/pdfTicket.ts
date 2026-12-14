@@ -341,14 +341,36 @@ function getCategoryAccentRgb(category: string) {
   return getCategoryTheme(category).pillBg;
 }
 
+function isHospitalityTierCategory(category: string): boolean {
+  const upper = category.trim().toUpperCase();
+  return (
+    upper.includes('LOUNGE') ||
+    (upper.includes('VVIP') &&
+      (upper.includes('TABLE') || upper.includes('HOSPITALITY'))) ||
+    upper.includes('PREMIUM')
+  );
+}
+
 function getCategoryTheme(category: string): CategoryTheme {
   const upper = category.toUpperCase();
+  const isHospitality = isHospitalityTierCategory(upper);
+
   if (upper.includes('VVIP')) {
+    if (isHospitality) {
+      // Untouched VVIP Lounge / VVIP Table theme (Royal Burgundy & Gold)
+      return {
+        pillBg: rgb(0.42, 0.07, 0.18),
+        stripe: rgb(0.95, 0.74, 0.22),
+        bracket: rgb(0.52, 0.1, 0.22),
+        softTint: rgb(0.995, 0.968, 0.974),
+      };
+    }
+    // Standalone VVIP pass theme (Royal Amethyst & Gold, General layout)
     return {
-      pillBg: rgb(0.42, 0.07, 0.18),
-      stripe: rgb(0.95, 0.74, 0.22),
-      bracket: rgb(0.52, 0.1, 0.22),
-      softTint: rgb(0.995, 0.968, 0.974),
+      pillBg: rgb(0.32, 0.08, 0.44),
+      stripe: rgb(0.92, 0.72, 0.22),
+      bracket: rgb(0.42, 0.12, 0.56),
+      softTint: rgb(0.978, 0.955, 0.995),
     };
   }
   if (upper.includes('PREMIUM')) {
@@ -360,11 +382,21 @@ function getCategoryTheme(category: string): CategoryTheme {
     };
   }
   if (upper.includes('VIP')) {
+    if (isHospitality) {
+      // Untouched VIP Lounge theme (Warm Amber & Gold)
+      return {
+        pillBg: rgb(0.68, 0.34, 0.04),
+        stripe: rgb(0.95, 0.74, 0.22),
+        bracket: rgb(0.76, 0.44, 0.06),
+        softTint: rgb(0.995, 0.975, 0.935),
+      };
+    }
+    // Standalone VIP pass theme (Royal Sapphire & Sky Blue, General layout)
     return {
-      pillBg: rgb(0.68, 0.34, 0.04),
-      stripe: rgb(0.95, 0.74, 0.22),
-      bracket: rgb(0.76, 0.44, 0.06),
-      softTint: rgb(0.995, 0.975, 0.935),
+      pillBg: rgb(0.06, 0.3, 0.55),
+      stripe: rgb(0.22, 0.68, 0.92),
+      bracket: rgb(0.08, 0.38, 0.68),
+      softTint: rgb(0.945, 0.975, 0.998),
     };
   }
   if (upper.includes('TABLE')) {
@@ -391,7 +423,11 @@ function getCategoryTheme(category: string): CategoryTheme {
       softTint: rgb(0.96, 0.97, 0.985),
     };
   }
-  if (upper.includes('MEDIA') || upper.includes('PRESS')) {
+  if (
+    upper.includes('CREATOR') ||
+    upper.includes('MEDIA') ||
+    upper.includes('PRESS')
+  ) {
     return {
       pillBg: rgb(0.07, 0.36, 0.56),
       stripe: rgb(0.18, 0.58, 0.8),
@@ -442,16 +478,20 @@ function getCustomGuestName(ticket: TicketDocument): string {
 }
 
 /**
- * "Thank You for Purchasing" plaque copy for VVIP / VVIP Table, VIP Lounge and Premium Lounge.
- * Returns null for every other category so their tickets stay unchanged.
+ * "Thank You for Purchasing" plaque copy strictly for Lounge / VVIP Table hospitality passes
+ * (VVIP TABLE, VVIP LOUNGE, VIP LOUNGE, PREMIUM LOUNGE).
+ * Standalone VVIP, VIP, GENERAL, and all other tiers return null so they use the standard layout.
  */
 function resolveHospitalityCopy(ticket: TicketDocument): HospitalityCopy | null {
   const upper = (ticket.ticketCategory || '').toUpperCase();
   const table = getTableNumber(ticket);
+  if (!isHospitalityTierCategory(upper)) {
+    return null;
+  }
   if (upper.includes('VVIP')) {
     return {
       headline: 'Thank You for Purchasing',
-      sub: `${table ? `VVIP TABLE ${table}` : 'OFFICIAL VVIP PASS'}  |  JAY MEDIA MANAGEMENT`,
+      sub: `${table ? `VVIP TABLE ${table}` : 'OFFICIAL VVIP LOUNGE PASS'}  |  JAY MEDIA MANAGEMENT`,
       titleColor: rgb(0.42, 0.07, 0.18),
       plaqueBg: rgb(0.998, 0.984, 0.945),
       plaqueBorder: rgb(0.83, 0.64, 0.18),
@@ -788,6 +828,7 @@ function appendMobilePassPage(params: {
   const guestNameText = getCustomGuestName(ticket);
   const hospitality = resolveHospitalityCopy(ticket);
   const hasGuestRow = Boolean(hospitality && guestNameText);
+  const hasStandaloneNameRow = !hospitality && Boolean(guestNameText);
   const theme = getCategoryTheme(catUpper);
   const seqNum = ticket.categorySequence ?? ticket.guestNumber ?? 1;
   const paddedSeq = String(seqNum).padStart(4, '0');
@@ -833,7 +874,13 @@ function appendMobilePassPage(params: {
   // Layout vertical anchors (y = 0 at bottom)
   const footerH = 38;
   const footerTop = cardY + footerH; // 52
-  const tearY = hospitality ? (hasGuestRow ? 270 : 284) : 296;
+  const tearY = hospitality
+    ? hasGuestRow
+      ? 270
+      : 284
+    : hasStandaloneNameRow
+    ? 288
+    : 296;
   const topBarH = 5;
   const heroH = 168;
   const heroTop = cardTop - topBarH; // 601
@@ -1010,6 +1057,8 @@ function appendMobilePassPage(params: {
   // Hospitality tiers use a slightly tighter grid so the Thank You plaque fits above the tear line
   const L = hospitality
     ? { pillY: 399, div1: 390, label: 378, value: 365, detail: 354, div2: 0, ruleY: hasGuestRow ? 280.5 : 294.5 }
+    : hasStandaloneNameRow
+    ? { pillY: 399, div1: 390, label: 378, value: 365, detail: 354, div2: 0, ruleY: 299 }
     : { pillY: 395, div1: 382, label: 367, value: 352.5, detail: 340, div2: 327, ruleY: 310.3 };
 
   // Category Pill + optional TABLE badge + ADMIT ONE Badge
@@ -1149,6 +1198,49 @@ function appendMobilePassPage(params: {
       fontBold,
       fontSerif,
     });
+  } else if (hasStandaloneNameRow) {
+    // Clean optional Creator / Guest name bar for CREATORS (preserves existing card design)
+    const nameBarY = 315;
+    const nameBarH = 26;
+    const rolePrefix = catUpper.includes('CREATOR') ? 'CREATOR:' : 'GUEST:';
+    const prefixSize = 7.4;
+    const prefixW = fontBold.widthOfTextAtSize(rolePrefix, prefixSize);
+    const maxNameW = bodyW - prefixW - 26;
+    const nSize = fitSize(guestNameText, fontBold, 10.6, maxNameW);
+    const nW = fontBold.widthOfTextAtSize(guestNameText, nSize);
+    const gap = 5;
+    const startX = centerX - (prefixW + gap + nW) / 2;
+
+    page.drawRectangle({
+      x: bodyX,
+      y: nameBarY,
+      width: bodyW,
+      height: nameBarH,
+      color: theme.softTint,
+      borderColor: theme.stripe,
+      borderWidth: 0.85,
+    });
+    page.drawRectangle({
+      x: bodyX,
+      y: nameBarY,
+      width: 3,
+      height: nameBarH,
+      color: theme.pillBg,
+    });
+    page.drawText(rolePrefix, {
+      x: startX,
+      y: nameBarY + 9.2,
+      size: prefixSize,
+      font: fontBold,
+      color: theme.pillBg,
+    });
+    page.drawText(guestNameText, {
+      x: startX + prefixW + gap,
+      y: nameBarY + 8.6,
+      size: nSize,
+      font: fontBold,
+      color: rgb(0.08, 0.1, 0.18),
+    });
   } else {
     // Divider 2
     page.drawLine({
@@ -1193,18 +1285,18 @@ function appendMobilePassPage(params: {
   const scanHeadingW = fontBold.widthOfTextAtSize(scanHeading, 7.6);
   page.drawText(scanHeading, {
     x: centerX - scanHeadingW / 2,
-    y: tearY - (hospitality ? 17 : 22),
+    y: tearY - (hospitality || hasStandaloneNameRow ? 17 : 22),
     size: 7.6,
     font: fontBold,
     color: rgb(0.24, 0.18, 0.45),
   });
 
-  const qrSize = hospitality ? (hasGuestRow ? 136 : 144) : 152;
-  const qrPad = hospitality ? 7 : 8;
+  const qrSize = hospitality ? (hasGuestRow ? 136 : 144) : hasStandaloneNameRow ? 146 : 152;
+  const qrPad = hospitality || hasStandaloneNameRow ? 7 : 8;
   const qrBoxW = qrSize + qrPad * 2;
   const qrBoxH = qrSize + qrPad * 2;
   const qrBoxX = centerX - qrBoxW / 2;
-  const qrBoxY = hospitality ? (hasGuestRow ? 94 : 96) : 98;
+  const qrBoxY = hospitality ? (hasGuestRow ? 94 : 96) : hasStandaloneNameRow ? 96 : 98;
 
   page.drawRectangle({
     x: qrBoxX,
@@ -1339,6 +1431,7 @@ function appendLanyardBadgePage(params: {
   const guestNameText = getCustomGuestName(ticket);
   const hospitality = resolveHospitalityCopy(ticket);
   const hasGuestRow = Boolean(hospitality && guestNameText);
+  const hasStandaloneNameRow = !hospitality && Boolean(guestNameText);
   const theme = getCategoryTheme(catUpper);
   const seqNum = ticket.categorySequence ?? ticket.guestNumber ?? 1;
   const paddedSeq = String(seqNum).padStart(4, '0');
@@ -1610,6 +1703,44 @@ function appendLanyardBadgePage(params: {
       fontSerif,
       scale: 0.78,
     });
+  } else if (hasStandaloneNameRow) {
+    const rolePrefix = catUpper.includes('CREATOR') ? 'CREATOR:' : 'GUEST:';
+    const boxW = cardW - 24;
+    const boxX = cardX + 12;
+    const boxY = heroY - 26;
+    const prefixW = fontBold.widthOfTextAtSize(rolePrefix, 6.4);
+    let nSize = 8.6;
+    while (
+      nSize > 6 &&
+      fontBold.widthOfTextAtSize(guestNameText, nSize) > boxW - prefixW - 18
+    ) {
+      nSize -= 0.2;
+    }
+    const nW = fontBold.widthOfTextAtSize(guestNameText, nSize);
+    const startX = centerX - (prefixW + 4 + nW) / 2;
+    page.drawRectangle({
+      x: boxX,
+      y: boxY,
+      width: boxW,
+      height: 19,
+      color: rgb(1, 1, 1),
+      borderColor: theme.stripe,
+      borderWidth: 0.75,
+    });
+    page.drawText(rolePrefix, {
+      x: startX,
+      y: boxY + 6.4,
+      size: 6.4,
+      font: fontBold,
+      color: theme.pillBg,
+    });
+    page.drawText(guestNameText, {
+      x: startX + prefixW + 4,
+      y: boxY + 5.8,
+      size: nSize,
+      font: fontBold,
+      color: rgb(0.08, 0.1, 0.18),
+    });
   } else {
     const scanHeader = 'SCAN AT ENTRY GATE';
     const scanHeaderW = fontBold.widthOfTextAtSize(scanHeader, 7.2);
@@ -1622,12 +1753,18 @@ function appendLanyardBadgePage(params: {
     });
   }
 
-  const qrSize = hospitality ? (hasGuestRow ? 96 : 104) : 114;
+  const qrSize = hospitality
+    ? hasGuestRow
+      ? 96
+      : 104
+    : hasStandaloneNameRow
+    ? 104
+    : 114;
   const qrPad = 6;
   const qrBoxW = qrSize + qrPad * 2;
   const qrBoxH = qrSize + qrPad * 2;
   const qrBoxX = centerX - qrBoxW / 2;
-  const qrBoxY = hospitality ? 74 : 78;
+  const qrBoxY = hospitality || hasStandaloneNameRow ? 74 : 78;
 
   page.drawRectangle({
     x: qrBoxX,
@@ -2037,8 +2174,13 @@ export async function generateCompactQrGridPdf(
       });
 
       const gridGuest = getCustomGuestName(ticket);
+      const gridPrefix = (ticket.ticketCategory || '')
+        .toUpperCase()
+        .includes('CREATOR')
+        ? 'Creator'
+        : 'Guest';
       const eventHeading = gridGuest
-        ? `Guest: ${gridGuest}`.slice(0, 30)
+        ? `${gridPrefix}: ${gridGuest}`.slice(0, 30)
         : toPdfSafeText(ticket.eventName || 'JAY MEDIA Official Event').slice(0, 26);
       page.drawText(eventHeading, {
         x: cellX + 8,

@@ -237,23 +237,70 @@ export function resolveScannerRequiredCategories(
   return [...DEFAULT_TEAM_ACCESS_CATEGORIES];
 }
 
+/**
+ * Normalizes a category label for resilient gate matching:
+ * - lowercases and collapses whitespace / hyphens / underscores
+ * - fixes common typo variants ("acess" -> "access")
+ */
+export function normalizeCategoryKey(category: string): string {
+  return category
+    .trim()
+    .toLowerCase()
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\bacess\b/g, 'access')
+    .trim();
+}
+
+const FULL_ACCESS_KEYS = new Set([
+  '*',
+  'all',
+  'all access',
+  'full access',
+  'full access all zones',
+  'all zones',
+  'all categories',
+  'master access',
+  'super access',
+  'organizer full access',
+]);
+
+/**
+ * Returns true when a category represents unrestricted all-zone team access
+ * (e.g. "Full Access", "FULL ACESS", "All Access", "All Zones", "*").
+ */
+export function isFullAccessCategory(category: string): boolean {
+  const key = normalizeCategoryKey(category);
+  if (!key) return false;
+  if (FULL_ACCESS_KEYS.has(key)) return true;
+  // Also catch phrases like "Full Access - Organizer" or "VIP & All Access"
+  return /\b(full|all)\s+access\b/.test(key);
+}
+
 export function computeMatchedCategories(
   memberCategories: string[],
   requiredCategories: string[]
 ): string[] {
   if (
     requiredCategories.some((c) => {
-      const lower = c.trim().toLowerCase();
+      const lower = normalizeCategoryKey(c);
       return lower === '*' || lower === 'all' || lower === 'all categories';
     })
   ) {
     return [...memberCategories];
   }
 
-  const reqLower = new Set(
-    requiredCategories.map((c) => c.trim().toLowerCase())
+  const reqNormalized = new Set(
+    requiredCategories.map((c) => normalizeCategoryKey(c))
   );
-  return memberCategories.filter((mc) => reqLower.has(mc.trim().toLowerCase()));
+
+  const matched: string[] = [];
+  for (const mc of memberCategories) {
+    if (isFullAccessCategory(mc) || reqNormalized.has(normalizeCategoryKey(mc))) {
+      matched.push(mc);
+    }
+  }
+  return matched;
 }
 
 export function resolveRawTokenForTeamMember(

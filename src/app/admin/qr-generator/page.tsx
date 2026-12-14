@@ -55,7 +55,15 @@ function isVvipTableCategory(category: string): boolean {
 
 function supportsGuestNames(category: string): boolean {
   const upper = category.trim().toUpperCase();
-  return upper.includes('VVIP') || upper.includes('PREMIUM');
+  const isLoungeOrTable =
+    upper.includes('LOUNGE') ||
+    upper.includes('TABLE') ||
+    upper.includes('HOSPITALITY');
+  return (
+    (upper.includes('VVIP') && isLoungeOrTable) ||
+    upper.includes('PREMIUM') ||
+    upper.includes('CREATOR')
+  );
 }
 
 /**
@@ -110,12 +118,14 @@ const CATEGORY_PRESETS = [
   'VVIP TABLE',
   'VVIP LOUNGE',
   'VIP LOUNGE',
-  'TABLE ACCESS',
   'PREMIUM LOUNGE',
+  'VVIP',
+  'VIP',
+  'TABLE ACCESS',
   'GENERAL',
   'GOLD',
   'SILVER',
-  'MEDIA / PRESS',
+  'CREATORS',
   'STAFF / CREW',
 ] as const;
 
@@ -1206,7 +1216,9 @@ export default function AdminQrGeneratorPage() {
                         htmlFor={`names-input-${row.id}`}
                         className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted"
                       >
-                        Optional Guest Names (Bulk: 1. Name, 2. Name, 3. Name)
+                        {row.category.trim().toUpperCase().includes('CREATOR')
+                          ? 'Optional Creator Names (Bulk: 1. Name, 2. Name, 3. Name)'
+                          : 'Optional Guest Names (Bulk: 1. Name, 2. Name, 3. Name)'}
                       </label>
                       <div className="flex items-center gap-2">
                         <span
