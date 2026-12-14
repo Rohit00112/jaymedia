@@ -107,6 +107,9 @@ export default function AdminScannersPage() {
   const [allowedCategories, setAllowedCategories] = useState<string[]>([
     ...DEFAULT_TEAM_ACCESS_CATEGORIES,
   ]);
+  const [teamAvailableCategories, setTeamAvailableCategories] = useState<string[]>(
+    []
+  );
   const [customCategoryDraft, setCustomCategoryDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -215,16 +218,30 @@ export default function AdminScannersPage() {
       const qs = selectedEventId
         ? `?eventId=${encodeURIComponent(selectedEventId)}`
         : '';
-      const res = await fetch(`/api/admin/scanners${qs}`, {
-        headers,
-        cache: 'no-store',
-      });
+      const [res, teamRes] = await Promise.all([
+        fetch(`/api/admin/scanners${qs}`, {
+          headers,
+          cache: 'no-store',
+        }),
+        fetch(`/api/admin/team-access${qs}`, {
+          headers,
+          cache: 'no-store',
+        }).catch(() => null),
+      ]);
       const json = await res.json();
       if (!res.ok) {
         setError(json?.error || 'Unable to load gate scanners.');
         return;
       }
       setScanners((json.scanners as ScannerDocument[]) ?? []);
+      if (teamRes && teamRes.ok) {
+        const teamJson = await teamRes.json().catch(() => ({}));
+        if (Array.isArray(teamJson?.stats?.availableCategories)) {
+          setTeamAvailableCategories(
+            teamJson.stats.availableCategories as string[]
+          );
+        }
+      }
       setStorageMode(
         json.storageMode === 'local_quota_fallback'
           ? 'local_quota_fallback'
@@ -885,7 +902,11 @@ export default function AdminScannersPage() {
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {Array.from(
-              new Set([...DEFAULT_TEAM_ACCESS_CATEGORIES, ...allowedCategories])
+              new Set([
+                ...DEFAULT_TEAM_ACCESS_CATEGORIES,
+                ...teamAvailableCategories,
+                ...allowedCategories,
+              ])
             ).map((cat) => {
               const selected = allowedCategories.some(
                 (c) => c.toLowerCase() === cat.toLowerCase()
@@ -1300,6 +1321,7 @@ export default function AdminScannersPage() {
                   {Array.from(
                     new Set([
                       ...DEFAULT_TEAM_ACCESS_CATEGORIES,
+                      ...teamAvailableCategories,
                       ...editAllowedCategories,
                     ])
                   ).map((cat) => {

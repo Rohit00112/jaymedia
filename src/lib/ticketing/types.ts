@@ -637,6 +637,7 @@ export type CreateQrBatchRequest = z.infer<typeof createQrBatchRequestSchema>;
 // ============================================================================
 
 export const DEFAULT_TEAM_ACCESS_CATEGORIES = [
+  'Full Access',
   'VIP Access',
   'Stage Access',
   'Backstage Access',
@@ -673,6 +674,7 @@ export const TEAM_SCANNER_LOCATION_PRESETS: ReadonlyArray<{
     id: 'GENERAL-TEAM-ENTRANCE',
     name: 'General Team Entrance',
     defaultCategories: [
+      'Full Access',
       'General Team Access',
       'VIP Access',
       'Stage Access',
