@@ -121,7 +121,7 @@ const CATEGORY_PRESETS = [
   'GENERAL',
   'GOLD',
   'SILVER',
-  'MEDIA / PRESS',
+  'CREATORS',
   'STAFF / CREW',
 ] as const;
 

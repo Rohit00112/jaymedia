@@ -423,7 +423,11 @@ function getCategoryTheme(category: string): CategoryTheme {
       softTint: rgb(0.96, 0.97, 0.985),
     };
   }
-  if (upper.includes('MEDIA') || upper.includes('PRESS')) {
+  if (
+    upper.includes('CREATOR') ||
+    upper.includes('MEDIA') ||
+    upper.includes('PRESS')
+  ) {
     return {
       pillBg: rgb(0.07, 0.36, 0.56),
       stripe: rgb(0.18, 0.58, 0.8),
