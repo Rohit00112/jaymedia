@@ -124,11 +124,7 @@ function drawCenteredAstraFooter(params: {
   });
 
   const line1 = 'Managed by Astra Technology Horizon Pvt. Ltd.';
-  const line2 = 'astratech.com.np  |  9852048719  |  contact@astratech.com.np';
-  const line1W = fontBold.widthOfTextAtSize(line1, titleSize);
-  const line2W = fontRegular.widthOfTextAtSize(line2, detailSize);
-  const textBlockW = Math.max(line1W, line2W);
-
+  const line2 = 'astratech.com.np  |  +9779852048719  |  contact@astratech.com.np';
   let logoW = 0;
   let logoH = 0;
   const gap = astraLogoImg ? 7 : 0;
@@ -137,6 +133,19 @@ function drawCenteredAstraFooter(params: {
     const scale = logoH / astraLogoImg.height;
     logoW = Math.min(logoSize * 1.4, astraLogoImg.width * scale);
   }
+
+  const maxTextW = cardW - 16 - logoW - gap;
+  let fittedDetailSize = detailSize;
+  while (
+    fittedDetailSize > 4.6 &&
+    fontRegular.widthOfTextAtSize(line2, fittedDetailSize) > maxTextW
+  ) {
+    fittedDetailSize -= 0.15;
+  }
+
+  const line1W = fontBold.widthOfTextAtSize(line1, titleSize);
+  const line2W = fontRegular.widthOfTextAtSize(line2, fittedDetailSize);
+  const textBlockW = Math.max(line1W, line2W);
 
   const totalW = logoW + gap + textBlockW;
   const startX = cardX + Math.max(8, (cardW - totalW) / 2);
@@ -160,8 +169,8 @@ function drawCenteredAstraFooter(params: {
   });
   page.drawText(line2, {
     x: textX,
-    y: cardY + footerH / 2 - detailSize - 2.5,
-    size: detailSize,
+    y: cardY + footerH / 2 - fittedDetailSize - 2.5,
+    size: fittedDetailSize,
     font: fontRegular,
     color: rgb(0.32, 0.36, 0.46),
   });
@@ -2239,10 +2248,19 @@ export async function generateCompactQrGridPdf(
         color: rgb(0.22, 0.26, 0.36),
       });
 
-      page.drawText('astratech.com.np | 9852048719 | contact@astratech.com.np', {
+      const gridLine2 = 'astratech.com.np | +9779852048719 | contact@astratech.com.np';
+      const maxGridFooterW = cellX + cellW - 6 - badgeFooterX;
+      let gridLine2Size = 4.8;
+      while (
+        gridLine2Size > 3.8 &&
+        fontRegular.widthOfTextAtSize(gridLine2, gridLine2Size) > maxGridFooterW
+      ) {
+        gridLine2Size -= 0.1;
+      }
+      page.drawText(gridLine2, {
         x: badgeFooterX,
         y: cellY + 5.5,
-        size: 4.8,
+        size: gridLine2Size,
         font: fontRegular,
         color: rgb(0.32, 0.36, 0.45),
       });

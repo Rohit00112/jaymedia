@@ -727,10 +727,20 @@ function appendTeamIdCardPage(params: {
     font: fontBold,
     color: ink,
   });
-  page.drawText('Managed by Astra Technology Horizon Pvt. Ltd. | astratech.com.np', {
+  const astraFooterLine =
+    'Managed by Astra Technology Horizon Pvt. Ltd. | +9779852048719';
+  const maxFooterW = cardX + cardW - 10 - footerTextX;
+  let footerFontSize = 5.5;
+  while (
+    footerFontSize > 4.2 &&
+    fontRegular.widthOfTextAtSize(astraFooterLine, footerFontSize) > maxFooterW
+  ) {
+    footerFontSize -= 0.1;
+  }
+  page.drawText(astraFooterLine, {
     x: footerTextX,
     y: cardY + 8,
-    size: 5.5,
+    size: footerFontSize,
     font: fontRegular,
     color: muted,
   });
