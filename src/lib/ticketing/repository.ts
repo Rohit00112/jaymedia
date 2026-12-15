@@ -4344,41 +4344,133 @@ function applyTicketCancelledToMonitoringDoc(
   };
 }
 
+function applyRemovedScanLogsToMonitoringDoc(
+  doc: MonitoringStatsDocument,
+  removedLogs: ScanLogDocument[],
+  nowIso: string
+): MonitoringStatsDocument {
+  if (removedLogs.length === 0) return doc;
+
+  const byGate = { ...doc.byGate };
+  const byScanner = { ...doc.byScanner };
+  let removedTotal = 0;
+  let removedDup = 0;
+  let removedRej = 0;
+
+  for (const log of removedLogs) {
+    removedTotal += 1;
+    const isSuccess = log.scanResult === 'SUCCESS';
+    const isDup = log.scanResult === 'ALREADY_USED';
+    const isRej = !isSuccess && !isDup;
+    if (isDup) removedDup += 1;
+    if (isRej) removedRej += 1;
+
+    const gateKey = log.gateId || 'UNKNOWN';
+    if (byGate[gateKey]) {
+      const cur = byGate[gateKey];
+      const next = {
+        ...cur,
+        successfulEntries: Math.max(0, cur.successfulEntries - (isSuccess ? 1 : 0)),
+        duplicateAttempts: Math.max(0, cur.duplicateAttempts - (isDup ? 1 : 0)),
+        rejectedScans: Math.max(0, cur.rejectedScans - (isRej ? 1 : 0)),
+      };
+      if (
+        next.successfulEntries === 0 &&
+        next.duplicateAttempts === 0 &&
+        next.rejectedScans === 0
+      ) {
+        delete byGate[gateKey];
+      } else {
+        byGate[gateKey] = next;
+      }
+    }
+
+    const scnKey = log.scannerId || 'UNKNOWN';
+    if (byScanner[scnKey]) {
+      const cur = byScanner[scnKey];
+      const next = {
+        ...cur,
+        successfulEntries: Math.max(0, cur.successfulEntries - (isSuccess ? 1 : 0)),
+        duplicateAttempts: Math.max(0, cur.duplicateAttempts - (isDup ? 1 : 0)),
+        rejectedScans: Math.max(0, cur.rejectedScans - (isRej ? 1 : 0)),
+      };
+      if (
+        next.successfulEntries === 0 &&
+        next.duplicateAttempts === 0 &&
+        next.rejectedScans === 0
+      ) {
+        delete byScanner[scnKey];
+      } else {
+        byScanner[scnKey] = next;
+      }
+    }
+  }
+
+  return {
+    ...doc,
+    totalScanAttempts: Math.max(0, doc.totalScanAttempts - removedTotal),
+    duplicateScanAttempts: Math.max(0, doc.duplicateScanAttempts - removedDup),
+    rejectedScans: Math.max(0, doc.rejectedScans - removedRej),
+    byGate,
+    byScanner,
+    version: (doc.version || 0) + 1,
+    updatedAt: nowIso,
+  };
+}
+
 function applyBatchCancelledToMonitoringDoc(
   doc: MonitoringStatsDocument,
-  cancelledByCategory: Record<string, number>,
+  cancelledTickets: TicketDocument[],
+  removedLogs: ScanLogDocument[],
   nowIso: string
 ): MonitoringStatsDocument {
   const byCategory = { ...doc.byCategory };
-  let totalCancelled = 0;
-  for (const [cat, count] of Object.entries(cancelledByCategory)) {
-    if (count <= 0) continue;
+  let validToCancelled = 0;
+  let usedToCancelled = 0;
+
+  for (const t of cancelledTickets) {
+    const cat = t.ticketCategory || 'GENERAL';
     const current = byCategory[cat] ?? {
       issued: 0,
       checkedIn: 0,
       remaining: 0,
       cancelled: 0,
     };
-    byCategory[cat] = {
-      ...current,
-      remaining: Math.max(0, current.remaining - count),
-      cancelled: current.cancelled + count,
-    };
-    totalCancelled += count;
+    if (t.ticketStatus === 'used') {
+      usedToCancelled += 1;
+      byCategory[cat] = {
+        ...current,
+        checkedIn: Math.max(0, current.checkedIn - 1),
+        cancelled: current.cancelled + 1,
+      };
+    } else if (t.ticketStatus === 'valid') {
+      validToCancelled += 1;
+      byCategory[cat] = {
+        ...current,
+        remaining: Math.max(0, current.remaining - 1),
+        cancelled: current.cancelled + 1,
+      };
+    }
   }
-  return {
+
+  const totalNewlyCancelled = validToCancelled + usedToCancelled;
+  const afterTickets: MonitoringStatsDocument = {
     ...doc,
-    remainingGuests: Math.max(0, doc.remainingGuests - totalCancelled),
-    totalCancelledTickets: doc.totalCancelledTickets + totalCancelled,
+    totalGuestsCheckedIn: Math.max(0, doc.totalGuestsCheckedIn - usedToCancelled),
+    remainingGuests: Math.max(0, doc.remainingGuests - validToCancelled),
+    totalCancelledTickets: doc.totalCancelledTickets + totalNewlyCancelled,
     byCategory,
     version: (doc.version || 0) + 1,
     updatedAt: nowIso,
   };
+
+  return applyRemovedScanLogsToMonitoringDoc(afterTickets, removedLogs, nowIso);
 }
 
 function applyBatchDeletedToMonitoringDoc(
   doc: MonitoringStatsDocument,
   deletedTickets: TicketDocument[],
+  removedLogs: ScanLogDocument[],
   nowIso: string
 ): MonitoringStatsDocument {
   const byCategory = { ...doc.byCategory };
@@ -4421,7 +4513,7 @@ function applyBatchDeletedToMonitoringDoc(
       delete byCategory[cat];
     }
   }
-  return {
+  const afterTickets: MonitoringStatsDocument = {
     ...doc,
     totalTicketsIssued: Math.max(0, doc.totalTicketsIssued - removedTotal),
     totalGuestsCheckedIn: Math.max(0, doc.totalGuestsCheckedIn - removedCheckedIn),
@@ -4431,6 +4523,8 @@ function applyBatchDeletedToMonitoringDoc(
     version: (doc.version || 0) + 1,
     updatedAt: nowIso,
   };
+
+  return applyRemovedScanLogsToMonitoringDoc(afterTickets, removedLogs, nowIso);
 }
 
 function applyScanToMonitoringDoc(
@@ -6041,9 +6135,121 @@ export async function getQrBatchTickets(
     .sort((a, b) => (a.guestNumber || 1) - (b.guestNumber || 1));
 }
 
+function summarizeRemovedLogsByScanner(
+  removedLogs: ScanLogDocument[]
+): Map<
+  string,
+  { total: number; success: number; duplicate: number; rejected: number }
+> {
+  const byScanner = new Map<
+    string,
+    { total: number; success: number; duplicate: number; rejected: number }
+  >();
+  for (const log of removedLogs) {
+    if (!log.scannerId) continue;
+    const cur = byScanner.get(log.scannerId) ?? {
+      total: 0,
+      success: 0,
+      duplicate: 0,
+      rejected: 0,
+    };
+    cur.total += 1;
+    if (log.scanResult === 'SUCCESS') cur.success += 1;
+    else if (log.scanResult === 'ALREADY_USED') cur.duplicate += 1;
+    else cur.rejected += 1;
+    byScanner.set(log.scannerId, cur);
+  }
+  return byScanner;
+}
+
+function decrementScannerCountersInMemory(
+  store: ReturnType<typeof getMemoryStore>,
+  removedLogs: ScanLogDocument[],
+  nowIso: string
+): void {
+  const deltas = summarizeRemovedLogsByScanner(removedLogs);
+  for (const [scannerId, d] of deltas.entries()) {
+    const scanner = store.scanners.get(scannerId);
+    if (!scanner) continue;
+    const nextTotal = Math.max(0, (scanner.totalScans || 0) - d.total);
+    scanner.totalScans = nextTotal;
+    scanner.successfulEntries = Math.max(
+      0,
+      (scanner.successfulEntries || 0) - d.success
+    );
+    scanner.duplicateScans = Math.max(
+      0,
+      (scanner.duplicateScans || 0) - d.duplicate
+    );
+    scanner.rejectedScans = Math.max(
+      0,
+      (scanner.rejectedScans || 0) - d.rejected
+    );
+    if (nextTotal === 0) {
+      scanner.lastScanAt = null;
+    }
+    scanner.updatedAt = nowIso;
+    store.scanners.set(scannerId, scanner);
+  }
+}
+
+async function purgeBatchScanLogsInFirestore(
+  db: ReturnType<typeof getTicketingFirestore>,
+  batchId: string,
+  nowIso: string
+): Promise<ScanLogDocument[]> {
+  const logsSnap = await db
+    .collection(TICKETING_COLLECTIONS.SCAN_LOGS)
+    .where('bookingId', '==', batchId)
+    .get();
+  if (logsSnap.empty) return [];
+
+  const removedLogs = logsSnap.docs.map((d) => d.data() as ScanLogDocument);
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < logsSnap.docs.length; i += CHUNK_SIZE) {
+    const slice = logsSnap.docs.slice(i, i + CHUNK_SIZE);
+    const writeBatch = db.batch();
+    for (const doc of slice) {
+      writeBatch.delete(doc.ref);
+    }
+    await writeBatch.commit();
+  }
+
+  // Roll back scanner account counters so scanner totals stay consistent
+  const deltas = summarizeRemovedLogsByScanner(removedLogs);
+  for (const [scannerId, d] of deltas.entries()) {
+    try {
+      const scannerRef = db
+        .collection(TICKETING_COLLECTIONS.SCANNERS)
+        .doc(scannerId);
+      const scannerSnap = await scannerRef.get();
+      if (!scannerSnap.exists) continue;
+      const cur = scannerSnap.data() as ScannerDocument;
+      const nextTotal = Math.max(0, (cur.totalScans || 0) - d.total);
+      await scannerRef.update({
+        totalScans: nextTotal,
+        successfulEntries: Math.max(
+          0,
+          (cur.successfulEntries || 0) - d.success
+        ),
+        duplicateScans: Math.max(0, (cur.duplicateScans || 0) - d.duplicate),
+        rejectedScans: Math.max(0, (cur.rejectedScans || 0) - d.rejected),
+        ...(nextTotal === 0 ? { lastScanAt: null } : {}),
+        updatedAt: nowIso,
+      });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) throw err;
+    }
+  }
+
+  return removedLogs;
+}
+
 export async function cancelQrBatch(batchId: string): Promise<{
   batch: QrBatchDocument | null;
   cancelledCount: number;
+  clearedScannedCount: number;
+  removedScanLogsCount: number;
 }> {
   const nowIso = new Date().toISOString();
 
@@ -6061,32 +6267,62 @@ export async function cancelQrBatch(batchId: string): Promise<{
           .where('batchId', '==', batchId)
           .get();
 
-        const validDocs = ticketsSnap.docs.filter(
-          (d) => (d.data() as TicketDocument).ticketStatus === 'valid'
+        // Cancel BOTH valid AND already-scanned ('used') tickets and strip check-in records
+        const docsToCancel = ticketsSnap.docs.filter((d) => {
+          const status = (d.data() as TicketDocument).ticketStatus;
+          return status === 'valid' || status === 'used';
+        });
+        const priorCancelledTickets = docsToCancel.map(
+          (d) => d.data() as TicketDocument
         );
-        const cancelledByCategory: Record<string, number> = {};
+        const clearedScannedCount = priorCancelledTickets.filter(
+          (t) => t.ticketStatus === 'used'
+        ).length;
+        const ticketIdSet = new Set(
+          ticketsSnap.docs.map((d) => (d.data() as TicketDocument).ticketId)
+        );
+
         const updatedTicketList: TicketDocument[] = ticketsSnap.docs.map((d) => {
           const t = d.data() as TicketDocument;
-          if (t.ticketStatus === 'valid') {
-            const cat = t.ticketCategory || 'GENERAL';
-            cancelledByCategory[cat] = (cancelledByCategory[cat] || 0) + 1;
-            return { ...t, ticketStatus: 'cancelled', cancelledAt: nowIso };
+          if (t.ticketStatus === 'valid' || t.ticketStatus === 'used') {
+            return {
+              ...t,
+              ticketStatus: 'cancelled',
+              cancelledAt: nowIso,
+              checkedInAt: null,
+              checkedInBy: null,
+              checkedInByName: null,
+              gateId: null,
+              gateName: null,
+            };
           }
           return t;
         });
 
         const CHUNK_SIZE = 400;
-        for (let i = 0; i < validDocs.length; i += CHUNK_SIZE) {
-          const slice = validDocs.slice(i, i + CHUNK_SIZE);
+        for (let i = 0; i < docsToCancel.length; i += CHUNK_SIZE) {
+          const slice = docsToCancel.slice(i, i + CHUNK_SIZE);
           const writeBatch = db.batch();
           for (const doc of slice) {
             writeBatch.update(doc.ref, {
               ticketStatus: 'cancelled',
               cancelledAt: nowIso,
+              checkedInAt: null,
+              checkedInBy: null,
+              checkedInByName: null,
+              gateId: null,
+              gateName: null,
             });
           }
           await writeBatch.commit();
         }
+
+        // Purge all scan audit logs & roll back scanner counters for this batch
+        const removedLogs = await purgeBatchScanLogsInFirestore(
+          db,
+          batchId,
+          nowIso
+        );
 
         const nextScanStats = computeScanStatsFromBatchTickets(
           updatedTicketList,
@@ -6100,22 +6336,49 @@ export async function cancelQrBatch(batchId: string): Promise<{
         };
         await batchRef.set(updatedBatch, { merge: true });
 
-        if (validDocs.length > 0) {
+        if (priorCancelledTickets.length > 0 || removedLogs.length > 0) {
           await bumpMonitoringStatsIfBootstrapped(existingBatch.eventId, (doc) =>
-            applyBatchCancelledToMonitoringDoc(doc, cancelledByCategory, nowIso)
+            applyBatchCancelledToMonitoringDoc(
+              doc,
+              priorCancelledTickets,
+              removedLogs,
+              nowIso
+            )
           );
         }
 
         // Keep local fallback store aligned if cached
-        const mem = getMemoryStore();
-        if (mem.qrBatches.has(batchId)) {
-          mem.qrBatches.set(batchId, updatedBatch);
+        await withMemoryLock(() => {
+          const mem = getMemoryStore();
+          if (mem.qrBatches.has(batchId)) {
+            mem.qrBatches.set(batchId, updatedBatch);
+          }
           for (const t of updatedTicketList) {
             if (mem.tickets.has(t.ticketId)) mem.tickets.set(t.ticketId, t);
           }
-        }
+          const memRemovedLogs: ScanLogDocument[] = [];
+          for (const [scanId, log] of Array.from(mem.scanLogs.entries())) {
+            if (
+              log.bookingId === batchId ||
+              (log.ticketId && ticketIdSet.has(log.ticketId))
+            ) {
+              mem.scanLogs.delete(scanId);
+              memRemovedLogs.push(log);
+            }
+          }
+          if (memRemovedLogs.length > 0) {
+            decrementScannerCountersInMemory(mem, memRemovedLogs, nowIso);
+          } else if (removedLogs.length > 0) {
+            decrementScannerCountersInMemory(mem, removedLogs, nowIso);
+          }
+        });
 
-        return { batch: updatedBatch, cancelledCount: validDocs.length };
+        return {
+          batch: updatedBatch,
+          cancelledCount: docsToCancel.length,
+          clearedScannedCount,
+          removedScanLogsCount: removedLogs.length,
+        };
       }
     } catch (err) {
       if (!isFirestoreQuotaError(err)) throw err;
@@ -6127,18 +6390,33 @@ export async function cancelQrBatch(batchId: string): Promise<{
     const store = getMemoryStore();
     const batch = store.qrBatches.get(batchId);
     if (!batch) {
-      return { batch: null, cancelledCount: 0 };
+      return {
+        batch: null,
+        cancelledCount: 0,
+        clearedScannedCount: 0,
+        removedScanLogsCount: 0,
+      };
     }
 
     let cancelledCount = 0;
+    let clearedScannedCount = 0;
     const batchTickets: TicketDocument[] = [];
+    const ticketIdSet = new Set<string>();
+
     for (const [id, ticket] of store.tickets.entries()) {
       if (ticket.batchId === batchId) {
-        if (ticket.ticketStatus === 'valid') {
+        ticketIdSet.add(ticket.ticketId);
+        if (ticket.ticketStatus === 'valid' || ticket.ticketStatus === 'used') {
+          if (ticket.ticketStatus === 'used') clearedScannedCount += 1;
           const next: TicketDocument = {
             ...ticket,
             ticketStatus: 'cancelled',
             cancelledAt: nowIso,
+            checkedInAt: null,
+            checkedInBy: null,
+            checkedInByName: null,
+            gateId: null,
+            gateName: null,
           };
           store.tickets.set(id, next);
           batchTickets.push(next);
@@ -6147,6 +6425,20 @@ export async function cancelQrBatch(batchId: string): Promise<{
           batchTickets.push(ticket);
         }
       }
+    }
+
+    const removedLogs: ScanLogDocument[] = [];
+    for (const [scanId, log] of Array.from(store.scanLogs.entries())) {
+      if (
+        log.bookingId === batchId ||
+        (log.ticketId && ticketIdSet.has(log.ticketId))
+      ) {
+        store.scanLogs.delete(scanId);
+        removedLogs.push(log);
+      }
+    }
+    if (removedLogs.length > 0) {
+      decrementScannerCountersInMemory(store, removedLogs, nowIso);
     }
 
     const updatedBatch: QrBatchDocument = {
@@ -6159,17 +6451,24 @@ export async function cancelQrBatch(batchId: string): Promise<{
       updatedAt: nowIso,
     };
     store.qrBatches.set(batchId, updatedBatch);
-    return { batch: updatedBatch, cancelledCount };
+    persistMemoryStoreToDisk(store);
+    return {
+      batch: updatedBatch,
+      cancelledCount,
+      clearedScannedCount,
+      removedScanLogsCount: removedLogs.length,
+    };
   });
 }
 
 /**
- * Permanently deletes a cancelled QR batch and all of its generated tickets
- * using chunked <= 400-doc Firestore batch deletes, purging any cached local records as well.
+ * Permanently deletes a cancelled QR batch, all of its generated tickets, and any
+ * remaining scan audit logs + scanner counter contributions using chunked <= 400-doc writes.
  */
 export async function deleteQrBatch(batchId: string): Promise<{
   deleted: boolean;
   deletedTicketsCount: number;
+  removedScanLogsCount: number;
 }> {
   const nowIso = new Date().toISOString();
 
@@ -6197,6 +6496,7 @@ export async function deleteQrBatch(batchId: string): Promise<{
         const deletedTickets = ticketsSnap.docs.map(
           (d) => d.data() as TicketDocument
         );
+        const ticketIdSet = new Set(deletedTickets.map((t) => t.ticketId));
 
         const CHUNK_SIZE = 400;
         for (let i = 0; i < ticketsSnap.docs.length; i += CHUNK_SIZE) {
@@ -6208,24 +6508,55 @@ export async function deleteQrBatch(batchId: string): Promise<{
           await writeBatch.commit();
         }
 
+        // Purge any remaining scan audit logs & roll back scanner counters
+        const removedLogs = await purgeBatchScanLogsInFirestore(
+          db,
+          batchId,
+          nowIso
+        );
+
         await batchRef.delete();
 
-        if (deletedTickets.length > 0) {
+        if (deletedTickets.length > 0 || removedLogs.length > 0) {
           await bumpMonitoringStatsIfBootstrapped(batchDoc.eventId, (doc) =>
-            applyBatchDeletedToMonitoringDoc(doc, deletedTickets, nowIso)
+            applyBatchDeletedToMonitoringDoc(
+              doc,
+              deletedTickets,
+              removedLogs,
+              nowIso
+            )
           );
         }
 
-        // Purge from local cache so deleted Firestore batches can never ghost back
+        // Purge from local cache so deleted Firestore batches & scan logs can never ghost back
         await withMemoryLock(() => {
           const store = getMemoryStore();
           for (const [id, ticket] of Array.from(store.tickets.entries())) {
             if (ticket.batchId === batchId) store.tickets.delete(id);
           }
+          const memRemovedLogs: ScanLogDocument[] = [];
+          for (const [scanId, log] of Array.from(store.scanLogs.entries())) {
+            if (
+              log.bookingId === batchId ||
+              (log.ticketId && ticketIdSet.has(log.ticketId))
+            ) {
+              store.scanLogs.delete(scanId);
+              memRemovedLogs.push(log);
+            }
+          }
+          if (memRemovedLogs.length > 0) {
+            decrementScannerCountersInMemory(store, memRemovedLogs, nowIso);
+          } else if (removedLogs.length > 0) {
+            decrementScannerCountersInMemory(store, removedLogs, nowIso);
+          }
           store.qrBatches.delete(batchId);
         });
 
-        return { deleted: true, deletedTicketsCount: ticketsSnap.docs.length };
+        return {
+          deleted: true,
+          deletedTicketsCount: ticketsSnap.docs.length,
+          removedScanLogsCount: removedLogs.length,
+        };
       }
     } catch (err) {
       if (!isFirestoreQuotaError(err)) throw err;
@@ -6237,7 +6568,7 @@ export async function deleteQrBatch(batchId: string): Promise<{
     const store = getMemoryStore();
     const batch = store.qrBatches.get(batchId);
     if (!batch) {
-      return { deleted: false, deletedTicketsCount: 0 };
+      return { deleted: false, deletedTicketsCount: 0, removedScanLogsCount: 0 };
     }
     if (batch.status !== 'cancelled') {
       throw new TicketingError(
@@ -6248,14 +6579,36 @@ export async function deleteQrBatch(batchId: string): Promise<{
     }
 
     let deletedTicketsCount = 0;
+    const ticketIdSet = new Set<string>();
     for (const [id, ticket] of Array.from(store.tickets.entries())) {
       if (ticket.batchId === batchId) {
+        ticketIdSet.add(ticket.ticketId);
         store.tickets.delete(id);
         deletedTicketsCount += 1;
       }
     }
-    store.qrBatches.delete(batchId);
 
-    return { deleted: true, deletedTicketsCount };
+    const removedLogs: ScanLogDocument[] = [];
+    for (const [scanId, log] of Array.from(store.scanLogs.entries())) {
+      if (
+        log.bookingId === batchId ||
+        (log.ticketId && ticketIdSet.has(log.ticketId))
+      ) {
+        store.scanLogs.delete(scanId);
+        removedLogs.push(log);
+      }
+    }
+    if (removedLogs.length > 0) {
+      decrementScannerCountersInMemory(store, removedLogs, nowIso);
+    }
+
+    store.qrBatches.delete(batchId);
+    persistMemoryStoreToDisk(store);
+
+    return {
+      deleted: true,
+      deletedTicketsCount,
+      removedScanLogsCount: removedLogs.length,
+    };
   });
 }

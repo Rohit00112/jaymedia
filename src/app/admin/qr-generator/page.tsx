@@ -713,10 +713,11 @@ export default function AdminQrGeneratorPage() {
   };
 
   const handleCancelBatch = (batch: QrBatchDocument) => {
+    const scannedCount = batch.scanStats?.scannedCount ?? 0;
     setConfirmDialog({
       title: `Cancel Batch ${batch.batchId}?`,
-      description: `All remaining valid passes in "${batch.label}" (${batch.scanStats?.validCount ?? batch.totalQuantity} unused passes) will be invalidated immediately at all gate scanners.`,
-      confirmLabel: 'Cancel Unused Passes',
+      description: `All passes in "${batch.label}" (${batch.totalQuantity.toLocaleString()} total${scannedCount > 0 ? `, including ${scannedCount.toLocaleString()} already-scanned pass${scannedCount === 1 ? '' : 'es'}` : ''}) will be cancelled immediately, and all gate check-in records, scan logs, and scanner counters for this batch will be removed.`,
+      confirmLabel: 'Cancel Batch & Clear Scans',
       tone: 'warning',
       onConfirm: async () => {
         setBusyBatchId(batch.batchId);
@@ -743,9 +744,13 @@ export default function AdminQrGeneratorPage() {
             return;
           }
 
+          const clearedNote =
+            json.clearedScannedCount > 0 || json.removedScanLogsCount > 0
+              ? ` Removed ${json.clearedScannedCount ?? 0} checked-in record(s) and ${json.removedScanLogsCount ?? 0} scan log(s).`
+              : '';
           setFeedback({
             ok: true,
-            message: `Cancelled ${json.cancelledCount} valid QR passes in ${batch.batchId}.`,
+            message: `Cancelled ${json.cancelledCount} QR pass(es) in ${batch.batchId}.${clearedNote}`,
           });
           await loadBatches();
           if (expandedBatchId === batch.batchId) {
@@ -763,7 +768,7 @@ export default function AdminQrGeneratorPage() {
   const handleDeleteBatch = (batch: QrBatchDocument) => {
     setConfirmDialog({
       title: `Permanently Delete ${batch.batchId}?`,
-      description: `This removes batch "${batch.label}" and all ${batch.totalQuantity.toLocaleString()} ticket records from Firestore. Historical gate scan logs remain intact. This cannot be undone.`,
+      description: `This permanently deletes batch "${batch.label}", all ${batch.totalQuantity.toLocaleString()} ticket records, and any remaining gate scan logs and scanner counter entries for this batch. This cannot be undone.`,
       confirmLabel: 'Delete Permanently',
       tone: 'danger',
       onConfirm: async () => {
@@ -790,9 +795,13 @@ export default function AdminQrGeneratorPage() {
           if (expandedBatchId === batch.batchId) {
             setExpandedBatchId(null);
           }
+          const logsNote =
+            json.removedScanLogsCount > 0
+              ? ` and ${json.removedScanLogsCount.toLocaleString()} scan log(s)`
+              : '';
           setFeedback({
             ok: true,
-            message: `Deleted batch ${batch.batchId} and ${json.deletedTicketsCount.toLocaleString()} ticket records.`,
+            message: `Deleted batch ${batch.batchId}, ${json.deletedTicketsCount.toLocaleString()} ticket record(s)${logsNote}.`,
           });
           await loadBatches();
         } catch {
@@ -831,8 +840,8 @@ export default function AdminQrGeneratorPage() {
           </h1>
           <p className="mt-1 text-sm text-muted">
             Generate cryptographic single-entry passes with crisp vector QR codes,
-            export A4 4-per-page concert pass sheets or 12-per-page compact cutting
-            sheets, and manage pass validity live.
+            export A4 4-per-page concert pass sheets or 6-per-page A4 photo
+            cutting sheets, and manage pass validity live.
           </p>
         </div>
 
@@ -1355,8 +1364,8 @@ export default function AdminQrGeneratorPage() {
               Generated QR Batches ({batches.length})
             </h2>
             <p className="text-xs text-muted">
-              Export as Mobile / Wallet Passes, A6 Lanyard Badges, 12-per-page A4
-              cutting sheets, PNG ZIPs, audit CSV, or print-vendor token CSV.
+              Export as Mobile / Wallet Passes, A6 Lanyard Badges, 6-per-page A4
+              cutting sheets (with photo), PNG ZIPs, audit CSV, or print-vendor token CSV.
             </p>
           </div>
 
@@ -1649,7 +1658,7 @@ export default function AdminQrGeneratorPage() {
                                 format: 'grid_pdf',
                               })
                             }
-                            title="A4 3x4 (12 passes per page) ready for bulk cutting"
+                            title="A4 2x3 (6 photo passes per page) with cutting guides"
                             className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-ink transition hover:border-forest hover:text-forest disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {exportingKey?.startsWith(
@@ -1665,7 +1674,7 @@ export default function AdminQrGeneratorPage() {
                                 aria-hidden="true"
                               />
                             )}
-                            <span>A4 Sheet (12/pg)</span>
+                            <span>A4 Sheet (6/pg)</span>
                           </button>
                         </>
                       )}
@@ -1824,7 +1833,7 @@ export default function AdminQrGeneratorPage() {
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-[10px] font-semibold uppercase text-muted">
-                              A4 Sheet (12/pg):
+                              A4 Sheet (6/pg):
                             </span>
                             {pdfChunks.map((chunk) => (
                               <button

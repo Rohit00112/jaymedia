@@ -96,9 +96,9 @@ function AdminLayoutInner({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-paper pb-safe font-sans text-ink lg:flex-row">
+    <div className="flex min-h-screen flex-col bg-paper pb-safe font-sans text-ink lg:h-dvh lg:flex-row lg:overflow-hidden">
       <AdminSidebar />
-      <main className="flex-1 overflow-y-auto bg-paper px-3.5 py-5 pb-20 sm:px-8 sm:pb-10 lg:px-10 lg:py-8">
+      <main className="min-w-0 flex-1 bg-paper px-3.5 py-5 pb-20 sm:px-8 sm:pb-10 lg:h-dvh lg:overflow-y-auto lg:px-10 lg:py-8">
         <div className="mx-auto max-w-6xl">{children}</div>
       </main>
       <PwaInstallPrompt app="admin" />

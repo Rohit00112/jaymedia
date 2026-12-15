@@ -71,9 +71,9 @@ export default function AdminSidebar() {
   }, [user]);
 
   return (
-    <aside className="sticky top-0 z-30 flex w-full shrink-0 flex-col border-b border-line bg-white lg:static lg:min-h-screen lg:w-64 lg:border-b-0 lg:border-r">
+    <aside className="sticky top-0 z-30 flex w-full shrink-0 flex-col border-b border-line bg-white lg:static lg:h-dvh lg:w-64 lg:border-b-0 lg:border-r">
       {/* Brand Header */}
-      <div className="flex items-center justify-between border-b border-line px-4 py-3 sm:px-5 sm:py-4 lg:px-6 lg:py-5">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3 sm:px-5 sm:py-4 lg:px-6 lg:py-5">
         <Link href="/admin" className="flex items-center gap-2.5 sm:gap-3">
           <Image
             src={siteConfig.logo}
@@ -111,7 +111,7 @@ export default function AdminSidebar() {
       {/* Navigation */}
       <nav
         aria-label="Admin Navigation"
-        className="flex gap-1 overflow-x-auto px-3 py-2.5 no-scrollbar lg:flex-1 lg:flex-col lg:gap-1 lg:overflow-visible lg:px-3.5 lg:py-4"
+        className="flex gap-1 overflow-x-auto px-3 py-2.5 no-scrollbar lg:min-h-0 lg:flex-1 lg:flex-col lg:gap-1 lg:overflow-x-hidden lg:overflow-y-auto lg:px-3.5 lg:py-4"
       >
         {ADMIN_NAV.map((item) => {
           const Icon = item.icon;
@@ -161,7 +161,7 @@ export default function AdminSidebar() {
       </nav>
 
       {/* Footer / User Session */}
-      <div className="hidden border-t border-line p-4 lg:block">
+      <div className="hidden shrink-0 border-t border-line p-4 lg:block">
         <Link
           href="/"
           target="_blank"

@@ -167,6 +167,8 @@ export async function PATCH(request: Request) {
       success: true,
       batch: res.batch,
       cancelledCount: res.cancelledCount,
+      clearedScannedCount: res.clearedScannedCount,
+      removedScanLogsCount: res.removedScanLogsCount,
     });
   } catch (error) {
     if (error instanceof TicketingError) {
@@ -210,6 +212,7 @@ export async function DELETE(request: Request) {
       success: true,
       batchId,
       deletedTicketsCount: res.deletedTicketsCount,
+      removedScanLogsCount: res.removedScanLogsCount,
     });
   } catch (error) {
     if (error instanceof TicketingError) {
