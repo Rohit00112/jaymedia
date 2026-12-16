@@ -117,11 +117,6 @@ export async function GET(request: Request) {
       );
     }
 
-    const pdfBytes = await generateTeamMemberIdCardsPdf(membersToRender, {
-      assetBaseUrl: url.origin,
-      layout,
-    });
-
     const filename =
       membersToRender.length === 1
         ? `JAYMEDIA-ID-CARD-${sanitizeHeaderFilename(
@@ -129,6 +124,37 @@ export async function GET(request: Request) {
             'MEMBER'
           )}.pdf`
         : `JAYMEDIA-TEAM-ID-CARDS-${membersToRender.length}-A4.pdf`;
+
+    // Lightweight JSON payload for client-side PDF rendering (avoids Worker CPU timeouts on bulk exports)
+    if (format === 'payload') {
+      const entries = membersToRender.map((member) => {
+        const rawToken = resolveRawTokenForTeamMember(member);
+        const { qrTokenEncrypted: _omitEncrypted, ...sanitizedMember } = member;
+        void _omitEncrypted;
+        return {
+          member: sanitizedMember,
+          rawToken,
+        };
+      });
+
+      return NextResponse.json(
+        {
+          layout,
+          filename,
+          count: entries.length,
+          entries,
+        },
+        {
+          status: 200,
+          headers: NO_STORE_HEADERS,
+        }
+      );
+    }
+
+    const pdfBytes = await generateTeamMemberIdCardsPdf(membersToRender, {
+      assetBaseUrl: url.origin,
+      layout,
+    });
 
     return new Response(Buffer.from(pdfBytes), {
       status: 200,

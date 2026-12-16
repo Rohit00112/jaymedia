@@ -65,6 +65,13 @@ export async function GET(
     const format = (searchParams.get('format') || 'ticket_pdf')
       .trim()
       .toLowerCase();
+    const targetFormat = (
+      searchParams.get('target') ||
+      searchParams.get('targetFormat') ||
+      format
+    )
+      .trim()
+      .toLowerCase();
     const category = searchParams.get('category')?.trim() || undefined;
     const statusFilter = (searchParams.get('status') || 'all')
       .trim()
@@ -108,18 +115,19 @@ export async function GET(
       );
     }
 
+    const effectiveFormat = format === 'payload' ? targetFormat : format;
     const totalMatching = tickets.length;
     const maxForFormat =
-      format === 'zip'
+      effectiveFormat === 'zip'
         ? MAX_ZIP_EXPORT_COUNT
-        : format === 'csv'
+        : effectiveFormat === 'csv'
         ? totalMatching
         : MAX_PDF_EXPORT_COUNT;
 
     const effectiveLimit =
       requestedLimit > 0
         ? Math.min(requestedLimit, maxForFormat)
-        : format === 'csv'
+        : effectiveFormat === 'csv'
         ? totalMatching
         : Math.min(totalMatching - offset, maxForFormat);
 
@@ -143,11 +151,62 @@ export async function GET(
     const statusSlug = statusFilter === 'valid' ? '-VALID' : '';
 
     const commonHeaders = {
-      'Cache-Control': 'no-store, max-age=0',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+      'Referrer-Policy': 'no-referrer',
       'X-Export-Total': String(totalMatching),
       'X-Export-Offset': String(offset),
       'X-Export-Count': String(sliceTickets.length),
     };
+
+    const designParam = (searchParams.get('design') || '').trim().toLowerCase();
+    const explicitDesign =
+      effectiveFormat === 'lanyard_badge' || designParam === 'lanyard_badge'
+        ? 'lanyard_badge'
+        : effectiveFormat === 'mobile_pass' || designParam === 'mobile_pass'
+        ? 'mobile_pass'
+        : null;
+    const resolvedDesign =
+      explicitDesign ??
+      (batch.ticketDesign === 'lanyard_badge' ? 'lanyard_badge' : 'mobile_pass');
+    const designFileTag =
+      resolvedDesign === 'lanyard_badge' ? 'LanyardBadges' : 'MobilePasses';
+
+    // Lightweight JSON payload for client-side PDF/ZIP rendering (stays well under Cloudflare Workers CPU limits)
+    if (format === 'payload') {
+      const entries = sliceTickets.map((ticket) => {
+        const rawToken = resolveRawTokenForTicket(ticket);
+        const { qrTokenEncrypted: _omitEncrypted, ...sanitizedTicket } = ticket;
+        void _omitEncrypted;
+        return {
+          ticket: sanitizedTicket,
+          rawToken,
+        };
+      });
+
+      const filename =
+        effectiveFormat === 'zip'
+          ? `JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${rangeSuffix}-QR-PNGs.zip`
+          : effectiveFormat === 'grid_pdf'
+          ? `JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${rangeSuffix}-PrintSheet.pdf`
+          : `JAY-MEDIA-${batchId}${categorySlug}${statusSlug}${rangeSuffix}-${designFileTag}.pdf`;
+
+      return NextResponse.json(
+        {
+          batchId,
+          targetFormat: effectiveFormat,
+          design: resolvedDesign,
+          filename,
+          totalMatching,
+          offset,
+          count: entries.length,
+          entries,
+        },
+        {
+          status: 200,
+          headers: commonHeaders,
+        }
+      );
+    }
 
     if (format === 'csv') {
       const headerCols = [
@@ -278,24 +337,11 @@ export async function GET(
       });
     }
 
-    const designParam = (searchParams.get('design') || '').trim().toLowerCase();
-    const explicitDesign =
-      format === 'lanyard_badge' || designParam === 'lanyard_badge'
-        ? 'lanyard_badge'
-        : format === 'mobile_pass' || designParam === 'mobile_pass'
-        ? 'mobile_pass'
-        : null;
-    const resolvedDesign =
-      explicitDesign ??
-      (batch.ticketDesign === 'lanyard_badge' ? 'lanyard_badge' : 'mobile_pass');
-
     // Individual concert pass PDF in Mobile / Wallet Pass (Option 3) or A6 Lanyard Badge (Option 4)
     const pdfBytes = await generateConcertBookingPdf(sliceTickets, undefined, {
       assetBaseUrl: url.origin,
       design: resolvedDesign,
     });
-    const designFileTag =
-      resolvedDesign === 'lanyard_badge' ? 'LanyardBadges' : 'MobilePasses';
     return new Response(Buffer.from(pdfBytes), {
       status: 200,
       headers: {

@@ -45,6 +45,7 @@ import {
   type TeamScanOutcome,
 } from '@/lib/ticketing/types';
 import { cn } from '@/lib/utils';
+import type { TeamIdCardEntry, TeamIdCardLayout } from '@/lib/teamIdCardPdfCore';
 
 interface EventOption {
   slug: string;
@@ -641,22 +642,46 @@ export default function AdminTeamAccessPage() {
     setFeedback(null);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/admin/team-access/id-card?${params.query}`, {
+      const qs = new URLSearchParams(params.query);
+      qs.set('format', 'payload');
+      const res = await fetch(`/api/admin/team-access/id-card?${qs.toString()}`, {
         headers,
+        cache: 'no-store',
       });
       if (!res.ok) {
         const json = await res.json().catch(() => ({}));
         setFeedback({
           ok: false,
-          message: json?.error || 'Failed to generate ID Card PDF.',
+          message: json?.error || `Failed to generate ID Card PDF (HTTP ${res.status}).`,
         });
         return;
       }
 
-      const blob = await res.blob();
-      const disposition = res.headers.get('Content-Disposition') || '';
-      const match = disposition.match(/filename="([^"]+)"/);
-      const filename = match?.[1] || params.fallbackFilename;
+      const payload = (await res.json()) as {
+        entries?: TeamIdCardEntry[];
+        layout?: TeamIdCardLayout;
+        filename?: string;
+      };
+      const entries = Array.isArray(payload.entries) ? payload.entries : [];
+      if (entries.length === 0) {
+        setFeedback({
+          ok: false,
+          message: 'No matching team members found to generate ID cards.',
+        });
+        return;
+      }
+
+      const { generateTeamMemberIdCardsPdfInBrowser } = await import(
+        '@/lib/teamIdCardPdfClient'
+      );
+      const pdfBytes = await generateTeamMemberIdCardsPdfInBrowser(entries, {
+        layout: payload.layout ?? 'auto',
+      });
+
+      const blob = new Blob([new Uint8Array(pdfBytes)], {
+        type: 'application/pdf',
+      });
+      const filename = payload.filename || params.fallbackFilename;
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
@@ -665,10 +690,13 @@ export default function AdminTeamAccessPage() {
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
-    } catch {
+    } catch (err) {
       setFeedback({
         ok: false,
-        message: 'Network error downloading ID Card PDF.',
+        message:
+          err instanceof Error && err.message
+            ? `ID Card PDF error: ${err.message}`
+            : 'Network error downloading ID Card PDF.',
       });
     } finally {
       setDownloadingKey(null);

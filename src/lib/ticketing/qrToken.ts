@@ -27,12 +27,19 @@ function getRawEncryptionSecret(): string {
   return globalQrCrypto.__jmmDevEphemeralSecret;
 }
 
+const derivedHmacV2KeyCache = new Map<string, Buffer>();
+const derivedLegacySha256KeyCache = new Map<string, Buffer>();
+const alternateSecretsCache = new Map<string, string[]>();
+
 function getAlternateFirebasePrivateKeySecrets(): string[] {
   if (process.env.TICKET_TOKEN_SECRET?.trim()) {
     return [];
   }
   const raw = process.env.FIREBASE_PRIVATE_KEY?.trim();
   if (!raw) return [];
+
+  const cached = alternateSecretsCache.get(raw);
+  if (cached) return cached;
 
   const alternates = new Set<string>();
   const normalized = normalizeFirebasePrivateKey(raw);
@@ -43,20 +50,41 @@ function getAlternateFirebasePrivateKeySecrets(): string[] {
   if (escapedNewlines && escapedNewlines !== raw) {
     alternates.add(escapedNewlines);
   }
-  return Array.from(alternates);
+  const list = Array.from(alternates);
+  if (alternateSecretsCache.size > 16) {
+    alternateSecretsCache.clear();
+  }
+  alternateSecretsCache.set(raw, list);
+  return list;
 }
 
 function deriveHmacV2Key(secretOverride?: string): Buffer {
   const secret = secretOverride ?? getRawEncryptionSecret();
-  return crypto
+  const cached = derivedHmacV2KeyCache.get(secret);
+  if (cached) return cached;
+
+  const key = crypto
     .createHmac('sha256', secret)
     .update('jmm-aes256-gcm-qr-token-v2')
     .digest();
+  if (derivedHmacV2KeyCache.size > 16) {
+    derivedHmacV2KeyCache.clear();
+  }
+  derivedHmacV2KeyCache.set(secret, key);
+  return key;
 }
 
 function deriveLegacySha256Key(secretOverride?: string): Buffer {
   const secret = secretOverride ?? getRawEncryptionSecret();
-  return crypto.createHash('sha256').update(secret).digest();
+  const cached = derivedLegacySha256KeyCache.get(secret);
+  if (cached) return cached;
+
+  const key = crypto.createHash('sha256').update(secret).digest();
+  if (derivedLegacySha256KeyCache.size > 16) {
+    derivedLegacySha256KeyCache.clear();
+  }
+  derivedLegacySha256KeyCache.set(secret, key);
+  return key;
 }
 
 /**

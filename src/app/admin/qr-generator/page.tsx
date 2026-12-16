@@ -30,6 +30,7 @@ import type {
   QrBatchDocument,
   TicketDesignType,
 } from '@/lib/ticketing/types';
+import type { TicketPdfDesign, TicketPdfEntry } from '@/lib/pdfTicketCore';
 import { cn } from '@/lib/utils';
 
 interface CategoryRowDraft {
@@ -572,34 +573,91 @@ export default function AdminQrGeneratorPage() {
 
     try {
       const headers = await getAuthHeaders();
-      const qs = new URLSearchParams({ format });
+      const isCsv = format === 'csv';
+      const qs = new URLSearchParams({ format: isCsv ? 'csv' : 'payload' });
+      if (!isCsv) qs.set('target', format);
       if (category) qs.set('category', category);
       if (ticketId) qs.set('ticketId', ticketId);
       if (!ticketId && exportValidOnly) qs.set('status', 'valid');
-      if (format === 'csv' && includeTokens) qs.set('includeTokens', '1');
+      if (isCsv && includeTokens) qs.set('includeTokens', '1');
       if (typeof offset === 'number' && offset > 0) qs.set('offset', String(offset));
       if (typeof limit === 'number' && limit > 0) qs.set('limit', String(limit));
 
       const res = await fetch(
         `/api/admin/qr-batches/${encodeURIComponent(batchId)}/export?${qs.toString()}`,
-        { headers }
+        { headers, cache: 'no-store' }
       );
 
       if (!res.ok) {
         const json = await res.json().catch(() => ({}));
         setFeedback({
           ok: false,
-          message: json?.error || 'Export failed.',
+          message: json?.error || `Export failed (HTTP ${res.status}).`,
         });
         return;
       }
 
-      const blob = await res.blob();
-      const disposition = res.headers.get('Content-Disposition') || '';
-      const match = disposition.match(/filename="([^"]+)"/);
-      const ext = format === 'zip' ? 'zip' : format === 'csv' ? 'csv' : 'pdf';
-      const filename =
-        match?.[1] || `JAY-MEDIA-${batchId}-${category || 'ALL'}.${ext}`;
+      let blob: Blob;
+      let filename: string;
+
+      if (isCsv) {
+        blob = await res.blob();
+        const disposition = res.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="([^"]+)"/);
+        filename =
+          match?.[1] || `JAY-MEDIA-${batchId}-${category || 'ALL'}.csv`;
+      } else {
+        const payload = (await res.json()) as {
+          entries?: TicketPdfEntry[];
+          design?: TicketPdfDesign;
+          filename?: string;
+        };
+        const entries = Array.isArray(payload.entries) ? payload.entries : [];
+        if (entries.length === 0) {
+          setFeedback({
+            ok: false,
+            message: 'No tickets match this export filter.',
+          });
+          return;
+        }
+
+        const {
+          generateCompactQrGridPdfInBrowser,
+          generateConcertBookingPdfInBrowser,
+          generateQrZipInBrowser,
+        } = await import('@/lib/pdfTicketClient');
+
+        const ext = format === 'zip' ? 'zip' : 'pdf';
+        filename =
+          payload.filename || `JAY-MEDIA-${batchId}-${category || 'ALL'}.${ext}`;
+
+        if (format === 'zip') {
+          const zipBytes = await generateQrZipInBrowser(entries);
+          blob = new Blob([new Uint8Array(zipBytes)], {
+            type: 'application/zip',
+          });
+        } else if (format === 'grid_pdf') {
+          const pdfBytes = await generateCompactQrGridPdfInBrowser(entries);
+          blob = new Blob([new Uint8Array(pdfBytes)], {
+            type: 'application/pdf',
+          });
+        } else {
+          const resolvedDesign: TicketPdfDesign =
+            format === 'lanyard_badge'
+              ? 'lanyard_badge'
+              : format === 'mobile_pass'
+              ? 'mobile_pass'
+              : payload.design === 'lanyard_badge'
+              ? 'lanyard_badge'
+              : 'mobile_pass';
+          const pdfBytes = await generateConcertBookingPdfInBrowser(entries, {
+            design: resolvedDesign,
+          });
+          blob = new Blob([new Uint8Array(pdfBytes)], {
+            type: 'application/pdf',
+          });
+        }
+      }
 
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -608,11 +666,14 @@ export default function AdminQrGeneratorPage() {
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      URL.revokeObjectURL(objectUrl);
-    } catch {
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2500);
+    } catch (err) {
       setFeedback({
         ok: false,
-        message: 'Network error downloading QR export.',
+        message:
+          err instanceof Error && err.message
+            ? `Export error: ${err.message}`
+            : 'Network error downloading QR export.',
       });
     } finally {
       setExportingKey(null);
