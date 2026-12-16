@@ -436,8 +436,7 @@ export default function AdminDashboardPage() {
               Recent Event Bookings (Booking ID &amp; User Details)
             </h2>
             <p className="text-left text-xs text-muted">
-              Latest customer submissions from /Events-booking for Atif Aslam
-              Live in Nepal
+              Latest customer ticket bookings for Atif Aslam Live in Nepal
             </p>
           </div>
           <Link
@@ -451,15 +450,7 @@ export default function AdminDashboardPage() {
 
         {recentBookings.length === 0 ? (
           <p className="py-6 text-center text-xs text-muted">
-            No concert bookings submitted yet. Bookings from{' '}
-            <Link
-              href="/Events-booking"
-              target="_blank"
-              className="font-medium text-forest underline"
-            >
-              /Events-booking
-            </Link>{' '}
-            appear here automatically.
+            No concert ticket bookings recorded yet.
           </p>
         ) : (
           <div className="overflow-x-auto">

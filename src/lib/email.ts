@@ -140,7 +140,7 @@ export async function sendVerifiedBookingTicketsEmail(
           </p>
 
           <p style="margin-top: 24px; font-size: 12px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 16px;">
-            JAY MEDIA Management Pvt. Ltd. • Central Mall, Biratnagar, Nepal • <a href="${escapeHtml(appUrl)}/Events-booking" style="color: #6d28d9;">${escapeHtml(appUrl)}/Events-booking</a>
+            JAY MEDIA Management Pvt. Ltd. • Central Mall, Biratnagar, Nepal • <a href="${escapeHtml(appUrl)}" style="color: #6d28d9;">${escapeHtml(appUrl)}</a>
           </p>
         </div>
       </div>

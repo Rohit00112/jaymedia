@@ -1,7 +1,6 @@
 'use client';
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
 import {
   AlertCircle,
   Check,
@@ -12,7 +11,6 @@ import {
   Copy,
   Download,
   Edit3,
-  ExternalLink,
   Loader2,
   Mail,
   Phone,
@@ -477,7 +475,7 @@ export default function AdminBookingsPage() {
       <div className="flex flex-col justify-between gap-4 border-b border-line pb-6 sm:flex-row sm:items-end">
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-forest">
-            Atif Aslam Live in Nepal • Events-booking
+            Atif Aslam Live in Nepal
           </span>
           <h1 className="mt-1 text-2xl font-semibold text-ink sm:text-3xl">
             Ticket Bookings &amp; QR Verification
@@ -489,14 +487,6 @@ export default function AdminBookingsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <Link
-            href="/Events-booking"
-            target="_blank"
-            className="btn btn-outline py-2 text-xs"
-          >
-            <span>Open Booking Page</span>
-            <ExternalLink className="h-3.5 w-3.5" />
-          </Link>
           <button
             type="button"
             onClick={handleExportCsv}
@@ -694,16 +684,8 @@ export default function AdminBookingsPage() {
                 : 'No concert ticket bookings recorded yet.'}
             </p>
             <p className="mt-1 text-center text-xs text-muted">
-              Bookings created on{' '}
-              <Link
-                href="/Events-booking"
-                target="_blank"
-                className="font-medium text-forest underline"
-              >
-                /Events-booking
-              </Link>{' '}
-              will appear here immediately with each customer&apos;s Booking ID
-              and contact details.
+              Submitted concert bookings will appear here with each customer&apos;s
+              Booking ID and contact details.
             </p>
           </div>
         ) : (

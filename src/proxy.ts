@@ -2,16 +2,6 @@ import { NextResponse, type NextRequest } from 'next/server';
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-
-  if (
-    pathname !== '/Events-booking' &&
-    pathname.toLowerCase() === '/events-booking'
-  ) {
-    const url = request.nextUrl.clone();
-    url.pathname = '/Events-booking';
-    return NextResponse.redirect(url, 307);
-  }
-
   const response = NextResponse.next();
 
   if (
@@ -32,8 +22,6 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/events-booking',
-    '/Events-booking',
     '/admin/:path*',
     '/scanner/:path*',
     '/api/admin/:path*',
