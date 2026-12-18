@@ -7,6 +7,12 @@ import {
   isTicketingAdminConfigured,
 } from '@/lib/firebaseAdmin';
 import {
+  RestApiError,
+  type AtomicFieldAssignment,
+  type AtomicFieldIncrement,
+  type RestFirestore,
+} from '@/lib/firebase/rest-admin';
+import {
   calculateTicketPricing,
   normalizeNepalMobileE164,
 } from '@/lib/pricing';
@@ -3326,9 +3332,12 @@ function buildTicketSummaryForScan(
  * Atomic QR Verification Engine:
  * 1. Extracts & SHA-256 hashes the scanned QR token.
  * 2. Finds the corresponding individual guest ticket by `qrTokenHash`.
- * 3. Runs an atomic Firestore `runTransaction` re-checking `ticketStatus === 'valid'`.
- * 4. Marks ONLY that single ticket as `used` and updates `qrBatches` + `monitoringStats` atomically.
- * 5. Writes an audit log (`scanLogs/{scanId}`) for every attempt and returns updated counters + logEntry.
+ * 3. Runs an atomic Firestore `runTransaction` scoped ONLY to `tickets/{ticketId}`,
+ *    `scanLogs/{scanId}`, `scanners/{scannerId}`, and optional `bookings/{bookingId}`
+ *    so concurrent gate lanes never contend on shared event/batch summary documents.
+ * 4. Marks ONLY that single ticket as `used` and writes its audit log atomically.
+ * 5. Updates `monitoringStats/{eventId}` and `qrBatches/{batchId}` outside the lock
+ *    via lock-free Firestore server-side atomic increments.
  */
 export async function verifyTicketQrScan(params: {
   rawInput: string;
@@ -3430,32 +3439,20 @@ export async function verifyTicketQrScan(params: {
       const scanLogRef = db
         .collection(TICKETING_COLLECTIONS.SCAN_LOGS)
         .doc(scanId);
-      const batchRef = previewTicket.batchId
-        ? db.collection(TICKETING_COLLECTIONS.QR_BATCHES).doc(previewTicket.batchId)
-        : null;
       const bookingRef =
         !previewTicket.batchId && typeof previewTicket.bookingId === 'string'
           ? db.collection(TICKETING_COLLECTIONS.BOOKINGS).doc(previewTicket.bookingId)
           : null;
-      const statsEventId =
-        previewTicket.eventId || scanner.eventId || DEFAULT_CONCERT_EVENT_ID;
-      const statsRef = db
-        .collection(TICKETING_COLLECTIONS.MONITORING_STATS)
-        .doc(statsEventId);
 
-      return db.runTransaction(async (tx) => {
+      const txResult = await db.runTransaction(async (tx) => {
         const [
           freshTicketSnap,
           freshScannerSnap,
           freshBookingSnap,
-          freshBatchSnap,
-          freshStatsSnap,
         ] = await Promise.all([
           tx.get(ticketRef),
           tx.get(scannerRef),
           bookingRef ? tx.get(bookingRef) : Promise.resolve(null),
-          batchRef ? tx.get(batchRef) : Promise.resolve(null),
-          tx.get(statsRef),
         ]);
 
         const freshScanner = freshScannerSnap.exists
@@ -3495,15 +3492,6 @@ export async function verifyTicketQrScan(params: {
           if (freshScannerSnap.exists) {
             tx.update(scannerRef, { ...nextCounters, updatedAt: nowIso });
           }
-          if (freshStatsSnap.exists) {
-            tx.set(
-              statsRef,
-              applyScanToMonitoringDoc(
-                freshStatsSnap.data() as MonitoringStatsDocument,
-                logDoc
-              )
-            );
-          }
           return {
             valid: false,
             statusCode: 404,
@@ -3538,15 +3526,6 @@ export async function verifyTicketQrScan(params: {
             timestamp: nowIso,
           };
           tx.set(scanLogRef, logDoc);
-          if (freshStatsSnap.exists) {
-            tx.set(
-              statsRef,
-              applyScanToMonitoringDoc(
-                freshStatsSnap.data() as MonitoringStatsDocument,
-                logDoc
-              )
-            );
-          }
           return {
             valid: false,
             statusCode: 403,
@@ -3591,15 +3570,6 @@ export async function verifyTicketQrScan(params: {
           };
           if (freshScannerSnap.exists) {
             tx.update(scannerRef, { ...nextCounters, updatedAt: nowIso });
-          }
-          if (freshStatsSnap.exists) {
-            tx.set(
-              statsRef,
-              applyScanToMonitoringDoc(
-                freshStatsSnap.data() as MonitoringStatsDocument,
-                logDoc
-              )
-            );
           }
           return {
             valid: false,
@@ -3650,15 +3620,6 @@ export async function verifyTicketQrScan(params: {
           };
           if (freshScannerSnap.exists) {
             tx.update(scannerRef, { ...nextCounters, updatedAt: nowIso });
-          }
-          if (freshStatsSnap.exists) {
-            tx.set(
-              statsRef,
-              applyScanToMonitoringDoc(
-                freshStatsSnap.data() as MonitoringStatsDocument,
-                logDoc
-              )
-            );
           }
 
           return {
@@ -3714,15 +3675,6 @@ export async function verifyTicketQrScan(params: {
           if (freshScannerSnap.exists) {
             tx.update(scannerRef, { ...nextCounters, updatedAt: nowIso });
           }
-          if (freshStatsSnap.exists) {
-            tx.set(
-              statsRef,
-              applyScanToMonitoringDoc(
-                freshStatsSnap.data() as MonitoringStatsDocument,
-                logDoc
-              )
-            );
-          }
 
           return {
             valid: false,
@@ -3775,35 +3727,6 @@ export async function verifyTicketQrScan(params: {
           tx.update(scannerRef, { ...nextCounters, updatedAt: nowIso });
         }
 
-        if (batchRef && freshBatchSnap?.exists) {
-          const batchDoc = freshBatchSnap.data() as QrBatchDocument;
-          if (batchDoc.scanStats) {
-            tx.set(
-              batchRef,
-              {
-                scanStats: applyTicketTransitionToBatchStats(
-                  batchDoc.scanStats,
-                  ticket.ticketCategory || 'GENERAL',
-                  'valid',
-                  'used'
-                ),
-                updatedAt: nowIso,
-              },
-              { merge: true }
-            );
-          }
-        }
-
-        if (freshStatsSnap.exists) {
-          tx.set(
-            statsRef,
-            applyScanToMonitoringDoc(
-              freshStatsSnap.data() as MonitoringStatsDocument,
-              successLog
-            )
-          );
-        }
-
         return {
           valid: true,
           statusCode: 200,
@@ -3817,6 +3740,30 @@ export async function verifyTicketQrScan(params: {
           updatedCounters: nextCounters,
         };
       });
+
+      // Update shared event monitoring & batch summary counters outside the ticket lock
+      // using lock-free Firestore server-side atomic increments so gates never contend.
+      const postCommitTasks: Array<Promise<void>> = [];
+      if (txResult.logEntry) {
+        postCommitTasks.push(
+          applyScanToMonitoringStatsAtomic(db, txResult.logEntry)
+        );
+      }
+      if (txResult.scanResult === 'SUCCESS' && previewTicket.batchId) {
+        postCommitTasks.push(
+          applyUsedTicketToQrBatchAtomic(
+            db,
+            previewTicket.batchId,
+            previewTicket.ticketCategory || 'GENERAL',
+            nowIso
+          )
+        );
+      }
+      if (postCommitTasks.length > 0) {
+        await Promise.allSettled(postCommitTasks);
+      }
+
+      return txResult;
     } catch (err) {
       if (
         err &&
@@ -4124,20 +4071,14 @@ async function recordScanAuditAndCounter(
       const logRef = db
         .collection(TICKETING_COLLECTIONS.SCAN_LOGS)
         .doc(logDoc.scanId);
-      const statsRef = db
-        .collection(TICKETING_COLLECTIONS.MONITORING_STATS)
-        .doc(logDoc.eventId || DEFAULT_CONCERT_EVENT_ID);
 
-      return await db.runTransaction(async (tx) => {
-        const [scannerSnap, statsSnap] = await Promise.all([
-          tx.get(scannerRef),
-          tx.get(statsRef),
-        ]);
+      const updatedCounters = await db.runTransaction(async (tx) => {
+        const scannerSnap = await tx.get(scannerRef);
         tx.set(logRef, logDoc);
-        let updatedCounters: VerifyTicketScanResponse['updatedCounters'];
+        let nextCounters: VerifyTicketScanResponse['updatedCounters'];
         if (scannerSnap.exists) {
           const s = scannerSnap.data() as ScannerDocument;
-          updatedCounters = {
+          nextCounters = {
             totalScans: (s.totalScans || 0) + 1,
             successfulEntries:
               (s.successfulEntries || 0) + (isSuccess ? 1 : 0),
@@ -4146,21 +4087,15 @@ async function recordScanAuditAndCounter(
             lastScanAt: logDoc.timestamp,
           };
           tx.update(scannerRef, {
-            ...updatedCounters,
+            ...nextCounters,
             updatedAt: logDoc.timestamp,
           });
         }
-        if (statsSnap.exists) {
-          tx.set(
-            statsRef,
-            applyScanToMonitoringDoc(
-              statsSnap.data() as MonitoringStatsDocument,
-              logDoc
-            )
-          );
-        }
-        return updatedCounters;
+        return nextCounters;
       });
+
+      await applyScanToMonitoringStatsAtomic(db, logDoc);
+      return updatedCounters;
     } catch (err) {
       if (!isFirestoreQuotaError(err)) throw err;
       activateQuotaFallback(err);
@@ -4527,82 +4462,129 @@ function applyBatchDeletedToMonitoringDoc(
   return applyRemovedScanLogsToMonitoringDoc(afterTickets, removedLogs, nowIso);
 }
 
-function applyScanToMonitoringDoc(
-  doc: MonitoringStatsDocument,
+/**
+ * Updates `monitoringStats/{eventId}` with lock-free Firestore server-side atomic increments
+ * outside the ticket check-in transaction so concurrent gates never contend or abort scans.
+ */
+async function applyScanToMonitoringStatsAtomic(
+  db: RestFirestore,
   logDoc: ScanLogDocument
-): MonitoringStatsDocument {
+): Promise<void> {
+  const eventId = logDoc.eventId || DEFAULT_CONCERT_EVENT_ID;
+  const statsRef = db
+    .collection(TICKETING_COLLECTIONS.MONITORING_STATS)
+    .doc(eventId);
   const gateKey = logDoc.gateId || 'UNKNOWN';
-  const curGate = doc.byGate[gateKey] ?? {
-    gateId: gateKey,
-    gateName: logDoc.gateName || gateKey,
-    successfulEntries: 0,
-    rejectedScans: 0,
-    duplicateAttempts: 0,
-  };
   const scnKey = logDoc.scannerId || 'UNKNOWN';
-  const curScn = doc.byScanner[scnKey] ?? {
-    scannerId: scnKey,
-    scannerName: logDoc.scannerName || scnKey,
-    assignedGateId: gateKey,
-    assignedGateName: logDoc.gateName || gateKey,
-    successfulEntries: 0,
-    rejectedScans: 0,
-    duplicateAttempts: 0,
-    lastScanAt: null,
-  };
-
   const isSuccess = logDoc.scanResult === 'SUCCESS';
   const isDup = logDoc.scanResult === 'ALREADY_USED';
   const isRej = !isSuccess && !isDup;
 
-  const nextGate = {
-    ...curGate,
-    gateName: logDoc.gateName || curGate.gateName,
-    successfulEntries: curGate.successfulEntries + (isSuccess ? 1 : 0),
-    duplicateAttempts: curGate.duplicateAttempts + (isDup ? 1 : 0),
-    rejectedScans: curGate.rejectedScans + (isRej ? 1 : 0),
-  };
-  const nextScn = {
-    ...curScn,
-    scannerName: logDoc.scannerName || curScn.scannerName,
-    assignedGateId: gateKey,
-    assignedGateName: logDoc.gateName || curScn.assignedGateName,
-    successfulEntries: curScn.successfulEntries + (isSuccess ? 1 : 0),
-    duplicateAttempts: curScn.duplicateAttempts + (isDup ? 1 : 0),
-    rejectedScans: curScn.rejectedScans + (isRej ? 1 : 0),
-    lastScanAt: logDoc.timestamp,
-  };
+  const setFields: AtomicFieldAssignment[] = [
+    { path: ['lastScanAt'], value: logDoc.timestamp },
+    { path: ['updatedAt'], value: logDoc.timestamp },
+    { path: ['byGate', gateKey, 'gateId'], value: gateKey },
+    { path: ['byGate', gateKey, 'gateName'], value: logDoc.gateName || gateKey },
+    { path: ['byScanner', scnKey, 'scannerId'], value: scnKey },
+    {
+      path: ['byScanner', scnKey, 'scannerName'],
+      value: logDoc.scannerName || scnKey,
+    },
+    { path: ['byScanner', scnKey, 'assignedGateId'], value: gateKey },
+    {
+      path: ['byScanner', scnKey, 'assignedGateName'],
+      value: logDoc.gateName || gateKey,
+    },
+    { path: ['byScanner', scnKey, 'lastScanAt'], value: logDoc.timestamp },
+  ];
 
-  const byCategory = { ...doc.byCategory };
-  if (isSuccess && logDoc.ticketCategory) {
-    const cat = logDoc.ticketCategory;
-    const curCat = byCategory[cat] ?? {
-      issued: 1,
-      checkedIn: 0,
-      remaining: 1,
-      cancelled: 0,
-    };
-    byCategory[cat] = {
-      ...curCat,
-      checkedIn: curCat.checkedIn + 1,
-      remaining: Math.max(0, curCat.remaining - 1),
-    };
+  const increments: AtomicFieldIncrement[] = [
+    { path: ['totalScanAttempts'], delta: 1 },
+    { path: ['version'], delta: 1 },
+  ];
+
+  if (isSuccess) {
+    increments.push(
+      { path: ['totalGuestsCheckedIn'], delta: 1 },
+      { path: ['remainingGuests'], delta: -1 },
+      { path: ['byGate', gateKey, 'successfulEntries'], delta: 1 },
+      { path: ['byScanner', scnKey, 'successfulEntries'], delta: 1 }
+    );
+    if (logDoc.ticketCategory) {
+      increments.push(
+        { path: ['byCategory', logDoc.ticketCategory, 'checkedIn'], delta: 1 },
+        { path: ['byCategory', logDoc.ticketCategory, 'remaining'], delta: -1 }
+      );
+    }
+  } else if (isDup) {
+    increments.push(
+      { path: ['duplicateScanAttempts'], delta: 1 },
+      { path: ['byGate', gateKey, 'duplicateAttempts'], delta: 1 },
+      { path: ['byScanner', scnKey, 'duplicateAttempts'], delta: 1 }
+    );
+  } else if (isRej) {
+    increments.push(
+      { path: ['rejectedScans'], delta: 1 },
+      { path: ['byGate', gateKey, 'rejectedScans'], delta: 1 },
+      { path: ['byScanner', scnKey, 'rejectedScans'], delta: 1 }
+    );
   }
 
-  return {
-    ...doc,
-    totalGuestsCheckedIn: doc.totalGuestsCheckedIn + (isSuccess ? 1 : 0),
-    remainingGuests: Math.max(0, doc.remainingGuests - (isSuccess ? 1 : 0)),
-    totalScanAttempts: doc.totalScanAttempts + 1,
-    duplicateScanAttempts: doc.duplicateScanAttempts + (isDup ? 1 : 0),
-    rejectedScans: doc.rejectedScans + (isRej ? 1 : 0),
-    byCategory,
-    byGate: { ...doc.byGate, [gateKey]: nextGate },
-    byScanner: { ...doc.byScanner, [scnKey]: nextScn },
-    lastScanAt: logDoc.timestamp,
-    version: (doc.version || 0) + 1,
-    updatedAt: logDoc.timestamp,
-  };
+  try {
+    await statsRef.atomicUpdate({
+      set: setFields,
+      increments,
+      requireExists: true,
+    });
+  } catch (err) {
+    if (err instanceof RestApiError && err.status === 404) {
+      // Monitoring summary doc has not been bootstrapped yet; first admin load reconciles it.
+      return;
+    }
+    if (isFirestoreQuotaError(err)) {
+      activateQuotaFallback(err);
+      return;
+    }
+    console.warn('[applyScanToMonitoringStatsAtomic] Non-fatal stats update error:', err);
+  }
+}
+
+/**
+ * Updates `qrBatches/{batchId}.scanStats` via lock-free server-side increments after a
+ * valid pass is marked `used`, avoiding cross-gate transaction contention on shared batches.
+ */
+async function applyUsedTicketToQrBatchAtomic(
+  db: RestFirestore,
+  batchId: string,
+  ticketCategory: string,
+  nowIso: string
+): Promise<void> {
+  const batchRef = db
+    .collection(TICKETING_COLLECTIONS.QR_BATCHES)
+    .doc(batchId);
+  const category = ticketCategory || 'GENERAL';
+
+  try {
+    await batchRef.atomicUpdate({
+      set: [{ path: ['updatedAt'], value: nowIso }],
+      increments: [
+        { path: ['scanStats', 'scannedCount'], delta: 1 },
+        { path: ['scanStats', 'validCount'], delta: -1 },
+        { path: ['scanStats', 'byCategory', category, 'scannedCount'], delta: 1 },
+        { path: ['scanStats', 'byCategory', category, 'validCount'], delta: -1 },
+      ],
+      requireExists: true,
+    });
+  } catch (err) {
+    if (err instanceof RestApiError && err.status === 404) {
+      return;
+    }
+    if (isFirestoreQuotaError(err)) {
+      activateQuotaFallback(err);
+      return;
+    }
+    console.warn('[applyUsedTicketToQrBatchAtomic] Non-fatal batch stats update error:', err);
+  }
 }
 
 async function bumpMonitoringStatsIfBootstrapped(
@@ -4880,17 +4862,26 @@ function monitoringDocToGateStats(
   scanners: ScannerDocument[],
   recentLogs: ScanLogDocument[]
 ): GateMonitoringStats {
-  const activeIssued = Math.max(
-    0,
-    doc.totalTicketsIssued - doc.totalCancelledTickets
-  );
+  const totalTicketsIssued = Math.max(0, doc.totalTicketsIssued ?? 0);
+  const totalCancelledTickets = Math.max(0, doc.totalCancelledTickets ?? 0);
+  const totalGuestsCheckedIn = Math.max(0, doc.totalGuestsCheckedIn ?? 0);
+  const activeIssued = Math.max(0, totalTicketsIssued - totalCancelledTickets);
   const checkInRatePercent =
     activeIssued > 0
-      ? Math.round((doc.totalGuestsCheckedIn / activeIssued) * 1000) / 10
+      ? Math.round((totalGuestsCheckedIn / activeIssued) * 1000) / 10
       : 0;
 
   const gateMap = new Map(
-    Object.values(doc.byGate || {}).map((g) => [g.gateId, { ...g }])
+    Object.values(doc.byGate || {}).map((g) => [
+      g.gateId,
+      {
+        gateId: g.gateId,
+        gateName: g.gateName || g.gateId,
+        successfulEntries: Math.max(0, g.successfulEntries ?? 0),
+        rejectedScans: Math.max(0, g.rejectedScans ?? 0),
+        duplicateAttempts: Math.max(0, g.duplicateAttempts ?? 0),
+      },
+    ])
   );
   const scannerById = new Map(scanners.map((s) => [s.scannerId, s]));
   const scannerStatMap = new Map<
@@ -4914,9 +4905,9 @@ function monitoringDocToGateStats(
       scannerName: s.scannerName,
       assignedGateId: s.assignedGateId,
       assignedGateName: s.assignedGateName,
-      successfulEntries: stored?.successfulEntries ?? 0,
-      rejectedScans: stored?.rejectedScans ?? 0,
-      duplicateAttempts: stored?.duplicateAttempts ?? 0,
+      successfulEntries: Math.max(0, stored?.successfulEntries ?? 0),
+      rejectedScans: Math.max(0, stored?.rejectedScans ?? 0),
+      duplicateAttempts: Math.max(0, stored?.duplicateAttempts ?? 0),
       active: s.active,
       removed: false,
       lastScanAt: s.lastScanAt || stored?.lastScanAt || null,
@@ -4927,12 +4918,12 @@ function monitoringDocToGateStats(
     if (scannerById.has(stored.scannerId)) continue;
     scannerStatMap.set(stored.scannerId, {
       scannerId: stored.scannerId,
-      scannerName: stored.scannerName,
-      assignedGateId: stored.assignedGateId,
-      assignedGateName: stored.assignedGateName,
-      successfulEntries: stored.successfulEntries,
-      rejectedScans: stored.rejectedScans,
-      duplicateAttempts: stored.duplicateAttempts,
+      scannerName: stored.scannerName || stored.scannerId,
+      assignedGateId: stored.assignedGateId || 'UNKNOWN',
+      assignedGateName: stored.assignedGateName || stored.assignedGateId || 'UNKNOWN',
+      successfulEntries: Math.max(0, stored.successfulEntries ?? 0),
+      rejectedScans: Math.max(0, stored.rejectedScans ?? 0),
+      duplicateAttempts: Math.max(0, stored.duplicateAttempts ?? 0),
       active: false,
       removed: true,
       lastScanAt: stored.lastScanAt ?? null,
@@ -4942,23 +4933,23 @@ function monitoringDocToGateStats(
   const entriesByCategory = Object.entries(doc.byCategory || {})
     .map(([category, counts]) => ({
       category,
-      issued: counts.issued,
-      checkedIn: counts.checkedIn,
-      remaining: counts.remaining,
-      cancelled: counts.cancelled,
+      issued: Math.max(0, counts.issued ?? 0),
+      checkedIn: Math.max(0, counts.checkedIn ?? 0),
+      remaining: Math.max(0, counts.remaining ?? 0),
+      cancelled: Math.max(0, counts.cancelled ?? 0),
     }))
     .sort((a, b) => a.category.localeCompare(b.category));
 
   const velocity = computeVelocityAndTimeline(recentLogs);
 
   return {
-    totalTicketsIssued: doc.totalTicketsIssued,
-    totalGuestsCheckedIn: doc.totalGuestsCheckedIn,
-    remainingGuests: doc.remainingGuests,
-    totalCancelledTickets: doc.totalCancelledTickets,
-    totalScanAttempts: doc.totalScanAttempts,
-    rejectedScans: doc.rejectedScans,
-    duplicateScanAttempts: doc.duplicateScanAttempts,
+    totalTicketsIssued,
+    totalGuestsCheckedIn,
+    remainingGuests: Math.max(0, doc.remainingGuests ?? 0),
+    totalCancelledTickets,
+    totalScanAttempts: Math.max(0, doc.totalScanAttempts ?? 0),
+    rejectedScans: Math.max(0, doc.rejectedScans ?? 0),
+    duplicateScanAttempts: Math.max(0, doc.duplicateScanAttempts ?? 0),
     checkInRatePercent,
     ...velocity,
     entriesByGate: Array.from(gateMap.values()).sort((a, b) =>
@@ -6022,7 +6013,9 @@ export async function listQrBatchesWithStats(
     (b) =>
       !b.scanStats ||
       !b.scanStats.byCategory ||
-      Object.keys(b.scanStats.byCategory).length === 0
+      Object.keys(b.scanStats.byCategory).length === 0 ||
+      typeof b.scanStats.validCount !== 'number' ||
+      b.scanStats.validCount < 0
   );
 
   if (needsBackfill.length === 0) {

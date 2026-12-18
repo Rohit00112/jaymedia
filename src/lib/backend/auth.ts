@@ -121,10 +121,17 @@ function isSameOriginCookieCsrfSafe(request: Request): boolean {
   return false;
 }
 
-async function verifyIdTokenWithRevocationCheck(token: string) {
+async function verifyIdTokenWithRevocationCheck(
+  token: string,
+  revocationCacheTtlMs = 0
+) {
   const auth = getAdminAuth();
   try {
-    return await auth.verifyIdToken(token, true);
+    return await auth.verifyIdToken(
+      token,
+      true,
+      revocationCacheTtlMs > 0 ? { revocationCacheTtlMs } : undefined
+    );
   } catch (err) {
     const code =
       err && typeof err === 'object' && 'code' in err
@@ -251,7 +258,9 @@ export async function verifyScannerRequest(
 
   if (isFirebaseAdminConfigured()) {
     try {
-      const decoded = await verifyIdTokenWithRevocationCheck(token);
+      // Cache Google Identity Toolkit revocation lookup for 30s per scanner UID to cut ~200ms
+      // per gate scan; JWT signature & Firestore `scanner.active` are still verified live every scan.
+      const decoded = await verifyIdTokenWithRevocationCheck(token, 30_000);
       const claimScannerId =
         typeof decoded.scannerId === 'string' ? decoded.scannerId.trim() : undefined;
 

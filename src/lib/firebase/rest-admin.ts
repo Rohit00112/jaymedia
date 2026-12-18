@@ -75,6 +75,11 @@ interface FirestoreRestDocument {
   updateTime?: string;
 }
 
+interface FirestoreFieldTransform {
+  fieldPath: string;
+  increment?: FirestoreValue;
+}
+
 interface FirestoreRestWrite {
   update?: {
     name: string;
@@ -83,10 +88,25 @@ interface FirestoreRestWrite {
   updateMask?: {
     fieldPaths: string[];
   };
+  updateTransforms?: FirestoreFieldTransform[];
+  transform?: {
+    document: string;
+    fieldTransforms: FirestoreFieldTransform[];
+  };
   currentDocument?: {
     exists?: boolean;
   };
   delete?: string;
+}
+
+export interface AtomicFieldAssignment {
+  path: string[];
+  value: unknown;
+}
+
+export interface AtomicFieldIncrement {
+  path: string[];
+  delta: number;
 }
 
 interface CachedToken {
@@ -115,11 +135,25 @@ const OAUTH_SCOPES = [
 const MAX_SAFE_FIRESTORE_INT = 9007199254740991;
 const MIN_SAFE_FIRESTORE_INT = -9007199254740991;
 
+interface CachedAuthRevocation {
+  disabled: boolean;
+  validSince: number;
+  checkedAtMs: number;
+}
+
 const globalRest = globalThis as typeof globalThis & {
   __jmmGoogleAccessToken?: CachedToken;
   __jmmGoogleAccessTokenPromise?: Promise<string>;
   __jmmGooglePrivateKey?: CachedPrivateKey;
+  __jmmAuthRevocationCache?: Map<string, CachedAuthRevocation>;
 };
+
+function getAuthRevocationCache(): Map<string, CachedAuthRevocation> {
+  if (!globalRest.__jmmAuthRevocationCache) {
+    globalRest.__jmmAuthRevocationCache = new Map();
+  }
+  return globalRest.__jmmAuthRevocationCache;
+}
 
 /**
  * Normalizes a PEM private key from environment variables (handles escaped newlines and surrounding quotes).
@@ -461,6 +495,78 @@ function buildWriteForUpdate(
   };
 }
 
+/**
+ * Builds a lock-free Firestore REST v1 Write combining exact-path field assignments
+ * and server-side atomic `increment` transforms (safe for keys containing spaces, slashes, or dots).
+ */
+export function buildAtomicUpdateWrite(
+  docName: string,
+  options: {
+    set?: AtomicFieldAssignment[];
+    increments?: AtomicFieldIncrement[];
+    requireExists?: boolean;
+  }
+): FirestoreRestWrite | null {
+  const nested: Record<string, unknown> = {};
+  const fieldPaths: string[] = [];
+
+  for (const item of options.set ?? []) {
+    if (item.value === undefined || item.path.length === 0) continue;
+    fieldPaths.push(item.path.map(escapeFieldPathSegment).join('.'));
+    let cursor: Record<string, unknown> = nested;
+    for (let i = 0; i < item.path.length - 1; i += 1) {
+      const seg = item.path[i];
+      if (!isPlainObject(cursor[seg])) {
+        cursor[seg] = {};
+      }
+      cursor = cursor[seg] as Record<string, unknown>;
+    }
+    cursor[item.path[item.path.length - 1]] = item.value;
+  }
+
+  const fieldTransforms: FirestoreFieldTransform[] = [];
+  for (const inc of options.increments ?? []) {
+    if (inc.path.length === 0 || !Number.isFinite(inc.delta) || inc.delta === 0) {
+      continue;
+    }
+    fieldTransforms.push({
+      fieldPath: inc.path.map(escapeFieldPathSegment).join('.'),
+      increment: toFirestoreValue(inc.delta),
+    });
+  }
+
+  if (fieldPaths.length === 0 && fieldTransforms.length === 0) {
+    return null;
+  }
+
+  const precondition =
+    options.requireExists === false ? undefined : { exists: true };
+
+  if (fieldPaths.length > 0) {
+    return {
+      update: {
+        name: docName,
+        fields: toFirestoreFields(nested),
+      },
+      updateMask: {
+        fieldPaths,
+      },
+      ...(fieldTransforms.length > 0
+        ? { updateTransforms: fieldTransforms }
+        : {}),
+      ...(precondition ? { currentDocument: precondition } : {}),
+    };
+  }
+
+  return {
+    transform: {
+      document: docName,
+      fieldTransforms,
+    },
+    ...(precondition ? { currentDocument: precondition } : {}),
+  };
+}
+
 function mapWhereOp(op: WhereFilterOp): string {
   switch (op) {
     case '==':
@@ -512,6 +618,15 @@ export class RestDocumentReference {
   /** Updates specified fields on an existing document. */
   async update(data: object): Promise<void> {
     return this.db.updateDocument(this, data);
+  }
+
+  /** Applies lock-free atomic field assignments and server-side numeric increments. */
+  async atomicUpdate(options: {
+    set?: AtomicFieldAssignment[];
+    increments?: AtomicFieldIncrement[];
+    requireExists?: boolean;
+  }): Promise<void> {
+    return this.db.atomicUpdateDocument(this, options);
   }
 
   /** Deletes the document if it exists. */
@@ -907,6 +1022,19 @@ export class RestFirestore {
     };
   }
 
+  async atomicUpdateDocument(
+    ref: RestDocumentReference,
+    options: {
+      set?: AtomicFieldAssignment[];
+      increments?: AtomicFieldIncrement[];
+      requireExists?: boolean;
+    }
+  ): Promise<void> {
+    const write = buildAtomicUpdateWrite(ref.name, options);
+    if (!write) return;
+    await this.commitWrites([write]);
+  }
+
   async commitWrites(
     writes: FirestoreRestWrite[],
     transactionToken?: string
@@ -1210,7 +1338,8 @@ export class RestAuth {
   /** Cryptographically verifies a Firebase Auth ID JWT token. */
   async verifyIdToken(
     idToken: string,
-    checkRevoked = false
+    checkRevoked = false,
+    options?: { revocationCacheTtlMs?: number }
   ): Promise<DecodedFirebaseIdToken> {
     const { payload } = await jwtVerify(idToken, FIREBASE_JWKS, {
       issuer: `https://securetoken.google.com/${this.projectId}`,
@@ -1230,8 +1359,28 @@ export class RestAuth {
     }
 
     if (checkRevoked) {
-      const user = await this.getUser(payload.sub);
-      if (user.disabled) {
+      const ttlMs = options?.revocationCacheTtlMs ?? 0;
+      const cache = getAuthRevocationCache();
+      const cacheKey = `${this.projectId}:${payload.sub}`;
+      const nowMs = Date.now();
+      let revocationState = ttlMs > 0 ? cache.get(cacheKey) : undefined;
+
+      if (!revocationState || nowMs - revocationState.checkedAtMs >= ttlMs) {
+        const user = await this.getUser(payload.sub);
+        revocationState = {
+          disabled: user.disabled,
+          validSince: Number(user.validSince) || 0,
+          checkedAtMs: nowMs,
+        };
+        if (ttlMs > 0) {
+          if (cache.size > 500) {
+            cache.clear();
+          }
+          cache.set(cacheKey, revocationState);
+        }
+      }
+
+      if (revocationState.disabled) {
         throw new RestAuthError(
           'auth/user-disabled',
           'Firebase Auth user is disabled.',
@@ -1240,7 +1389,7 @@ export class RestAuth {
       }
       if (
         typeof payload.auth_time === 'number' &&
-        Number(user.validSince) > payload.auth_time
+        revocationState.validSince > payload.auth_time
       ) {
         throw new RestAuthError(
           'auth/id-token-revoked',
@@ -1255,6 +1404,15 @@ export class RestAuth {
       uid: payload.sub,
       email: typeof payload.email === 'string' ? payload.email : undefined,
     };
+  }
+
+  invalidateRevocationCache(uid?: string): void {
+    const cache = getAuthRevocationCache();
+    if (!uid) {
+      cache.clear();
+      return;
+    }
+    cache.delete(`${this.projectId}:${uid}`);
   }
 
   async getUser(uid: string): Promise<RestUserRecord> {
@@ -1316,6 +1474,7 @@ export class RestAuth {
         ? { disableUser: properties.disabled }
         : {}),
     });
+    this.invalidateRevocationCache(uid);
     return toRestUserRecord(response as IdentityToolkitUser);
   }
 
@@ -1365,10 +1524,12 @@ export class RestAuth {
       localId: uid,
       validSince: String(Math.floor(Date.now() / 1000)),
     });
+    this.invalidateRevocationCache(uid);
   }
 
   async deleteUser(uid: string): Promise<void> {
     await this.request('accounts:delete', { localId: uid });
+    this.invalidateRevocationCache(uid);
   }
 
   async createCustomToken(

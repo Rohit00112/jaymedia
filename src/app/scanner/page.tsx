@@ -404,8 +404,11 @@ export default function GateScannerPage() {
       setScanResult(null);
       setAutoResetSeconds(0);
 
+      let timeoutId: number | null = null;
       try {
         const idToken = await currentUser.getIdToken();
+        const controller = new AbortController();
+        timeoutId = window.setTimeout(() => controller.abort(), 12_000);
         const res = await fetch('/api/scanner/verify', {
           method: 'POST',
           headers: {
@@ -416,6 +419,7 @@ export default function GateScannerPage() {
             token: trimmed,
             direction: 'IN' satisfies TeamScanDirection,
           }),
+          signal: controller.signal,
         });
 
         const data = (await res
@@ -515,14 +519,19 @@ export default function GateScannerPage() {
             )
           );
         }
-      } catch {
+      } catch (err) {
         playScanFeedback('error', soundEnabled);
+        const isTimeout = err instanceof Error && err.name === 'AbortError';
         setNetworkError({
           tokenAttempted: trimmed,
-          message:
-            'Network request failed before server confirmation. Do NOT allow entry. Check gate Wi-Fi/LTE and retry.',
+          message: isTimeout
+            ? 'Verification timed out after 12 seconds on slow gate network. Do NOT allow entry. Tap Retry Verification.'
+            : 'Network request failed before server confirmation. Do NOT allow entry. Check gate Wi-Fi/LTE and retry.',
         });
       } finally {
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId);
+        }
         verifyingRef.current = false;
         setVerifying(false);
       }

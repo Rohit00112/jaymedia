@@ -344,7 +344,7 @@ export default function AdminMonitoringPage() {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         void fetchSnapshot();
-      }, 300);
+      }, 2500);
     };
 
     try {
